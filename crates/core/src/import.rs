@@ -20,6 +20,8 @@ pub struct ImportReport {
     pub skipped: u64,
     pub failed: u64,
     pub ignored: u64,
+    /// Source files you deleted from the library and chose to forget; never copied again.
+    pub forgotten: u64,
     pub errors: Vec<String>,
     /// Library paths of the files this import copied, including restored missing copies.
     pub saved: Vec<PathBuf>,
@@ -84,6 +86,7 @@ pub fn import_folder_with_progress(
     let _lock = lock_library(&library)?;
     let db = Db::open(&library.join("library.db"))?;
     crate::renames::reconcile(&library, &db)?;
+    let forgotten = db.forgotten_hashes()?;
     let id = db.begin_import(&inbox.display().to_string())?;
     let mut report = ImportReport::default();
     let mut files = Vec::new();
@@ -127,6 +130,10 @@ pub fn import_folder_with_progress(
                     }
                 }
             };
+            if forgotten.contains(&file_hash) {
+                report.forgotten += 1;
+                continue;
+            }
             let kind = metadata::kind_for(src);
             let sidecar = kind == MediaKind::Sidecar;
             // A sidecar with no primary in the library is stored as its own asset, since

@@ -8,9 +8,10 @@ mod stage;
 mod theme;
 
 use anyhow::Context;
-use backup::{Event, Folders, RestoreEvent};
+use backup::{Deletions, Event, Folders, RestoreEvent};
 use clap::Parser;
 use eframe::egui::{self, Align2, Color32, CursorIcon, RichText, Sense, Stroke, Vec2};
+use photoxfer_core::forget::{Deleted, ForgetReport};
 use std::{path::PathBuf, sync::mpsc};
 use theme::*;
 
@@ -69,6 +70,9 @@ struct App {
     shown_progress: f32,
     /// Files the last backup saved to the library.
     saved: Vec<PathBuf>,
+    /// Files gone from the saved library, waiting for you to forget them or put them back.
+    deleted: Vec<Deleted>,
+    forgot: Option<ForgetReport>,
     recovery_manifest: Option<PathBuf>,
     restore_receiver: Option<mpsc::Receiver<RestoreEvent>>,
     restore_running: bool,
@@ -93,6 +97,8 @@ impl App {
             progress: 0.0,
             shown_progress: 0.0,
             saved: Vec::new(),
+            deleted: Vec::new(),
+            forgot: None,
             restore_receiver: None,
             restore_running: false,
             restore_cloud: false,
@@ -103,6 +109,10 @@ impl App {
     }
 
     fn start(&mut self) {
+        self.start_with(Deletions::Ask);
+    }
+
+    fn start_with(&mut self, deletions: Deletions) {
         if self.running || self.restore_running {
             return;
         }
@@ -113,12 +123,14 @@ impl App {
         self.progress = 0.0;
         self.shown_progress = 0.0;
         self.saved.clear();
+        self.deleted.clear();
+        self.forgot = None;
         self.running = true;
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
         let folders = self.folders.clone();
         std::thread::spawn(move || {
-            backup::run(&folders, |event| {
+            backup::run(&folders, deletions, |event| {
                 let _ = sender.send(event);
             })
         });
@@ -147,6 +159,11 @@ impl App {
                     self.steps[index] = Status::Done(text, files)
                 }
                 Ok(Event::Failed(message)) => self.fail(message),
+                Ok(Event::Deleted(found)) => {
+                    self.deleted = found;
+                    self.running = false;
+                }
+                Ok(Event::Forgot(report)) => self.forgot = Some(report),
                 Ok(Event::Finished) => {
                     self.finished = true;
                     self.running = false;
@@ -481,6 +498,12 @@ impl App {
                     MUTED,
                 )
             }
+        } else if !self.deleted.is_empty() {
+            (
+                "Confirm deleted files",
+                "Some files are gone from your saved library. Nothing was saved or deleted yet.",
+                MUTED,
+            )
         } else if self.error.is_some() {
             (
                 "Backup needs attention",
@@ -504,8 +527,74 @@ impl App {
         ui.label(RichText::new(detail).size(15.0).color(detail_color));
     }
 
-    fn result(&self, ui: &mut egui::Ui) {
-        if let Some(error) = &self.error {
+    /// Lists files gone from the saved library, with the choice of what to do about them.
+    fn deleted_card(&mut self, ui: &mut egui::Ui) {
+        const SHOWN: usize = 8;
+        let count = self.deleted.len();
+        let mut choice = None;
+        banner(ui, AMBER, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{count} {} removed from your saved library",
+                    if count == 1 { "file was" } else { "files were" }
+                ))
+                .font(semibold(15.5))
+                .color(AMBER),
+            );
+            ui.label(
+                RichText::new(
+                    "If you deleted them on purpose, forget them: backups stop bringing them back, \
+                     and their copies in Photo Backups are removed too. Your phone and iCloud \
+                     files are not touched.",
+                )
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            for entry in self.deleted.iter().take(SHOWN) {
+                ui.label(
+                    RichText::new(&entry.path)
+                        .monospace()
+                        .size(12.5)
+                        .color(TEXT),
+                );
+            }
+            if count > SHOWN {
+                ui.label(
+                    RichText::new(format!("…and {} more", count - SHOWN))
+                        .size(12.5)
+                        .color(FAINT),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let plural = if count == 1 { "file" } else { "files" };
+                if ui
+                    .button(RichText::new(format!("Forget these {count} {plural}")).font(semibold(14.0)))
+                    .clicked()
+                {
+                    choice = Some(Deletions::Forget(self.deleted.clone()));
+                }
+                if ui
+                    .button("Put back what's still in iCloud")
+                    .on_hover_text("Back up as usual. Files no longer in iCloud stay missing, and the check will stop on them.")
+                    .clicked()
+                {
+                    choice = Some(Deletions::PutBack);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.deleted.clear();
+                }
+            });
+        });
+        if let Some(choice) = choice {
+            self.start_with(choice);
+        }
+    }
+
+    fn result(&mut self, ui: &mut egui::Ui) {
+        if !self.deleted.is_empty() {
+            self.deleted_card(ui);
+        } else if let Some(error) = &self.error {
             banner(ui, ERROR, |ui| {
                 ui.label(
                     RichText::new("Keep your phone and iCloud copies")
@@ -543,7 +632,16 @@ impl App {
                     RichText::new("Before deleting anything, finish the two checks below.")
                         .color(MUTED),
                 );
+                if let Some(report) = &self.forgot {
+                    forgot_summary(ui, report);
+                }
             });
+        }
+        if self.error.is_some()
+            && let Some(report) = &self.forgot
+        {
+            ui.add_space(8.0);
+            banner(ui, AMBER, |ui| forgot_summary(ui, report));
         }
     }
 
@@ -655,6 +753,27 @@ impl App {
             RichText::new("Local checks can't confirm that OneDrive finished uploading.")
                 .size(12.0)
                 .color(FAINT),
+        );
+    }
+}
+
+fn forgot_summary(ui: &mut egui::Ui, report: &ForgetReport) {
+    ui.label(
+        RichText::new(format!(
+            "Forgot {} deleted files · removed {} copies from Photo Backups",
+            report.forgotten.len(),
+            report.archive_removed.len()
+        ))
+        .size(13.0)
+        .color(MUTED),
+    );
+    for path in &report.archive_kept {
+        ui.label(
+            RichText::new(format!(
+                "Kept in Photo Backups because it differs from the deleted file: {path}"
+            ))
+            .size(12.5)
+            .color(AMBER),
         );
     }
 }

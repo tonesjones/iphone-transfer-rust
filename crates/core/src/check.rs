@@ -23,6 +23,8 @@ pub struct CheckReport {
     pub untracked: Vec<PathBuf>,
     /// Library files renamed since import, as (old path, new path). Not a problem.
     pub renamed: Vec<(String, String)>,
+    /// Source files you deleted from the library and chose to forget. Not a problem.
+    pub forgotten: Vec<PathBuf>,
     pub ignored: u64,
     pub errors: Vec<String>,
 }
@@ -58,6 +60,7 @@ pub fn check_with_progress(
     let db = Db::open_read_only(&db_path)?;
     let mut report = CheckReport::default();
 
+    let forgotten = db.forgotten_hashes()?;
     let mut recorded = db.recorded_files()?;
     let known_paths: HashSet<_> = recorded
         .iter()
@@ -116,6 +119,7 @@ pub fn check_with_progress(
         hashed += 1;
         match hash::hash_file(&path) {
             Ok(h) if verified.contains(&h) => report.safe.push(path),
+            Ok(h) if forgotten.contains(&h) => report.forgotten.push(path),
             Ok(_) => report.missing.push(path),
             Err(error) => report.errors.push(format!("{}: {error}", path.display())),
         }

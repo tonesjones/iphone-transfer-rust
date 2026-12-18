@@ -3,6 +3,7 @@ pub mod check;
 pub mod cloud;
 pub mod dates;
 pub mod db;
+pub mod forget;
 pub mod hash;
 pub mod housekeeping;
 pub mod import;

@@ -36,7 +36,7 @@ pub fn latest_manifest(root: &Path) -> Option<PathBuf> {
         .max_by(|a, b| a.file_name().cmp(&b.file_name()))
 }
 
-fn relative_path(text: &str) -> anyhow::Result<&Path> {
+pub(crate) fn relative_path(text: &str) -> anyhow::Result<&Path> {
     let path = Path::new(text);
     if text.contains(['\t', '\n', '\r'])
         || path.as_os_str().is_empty()

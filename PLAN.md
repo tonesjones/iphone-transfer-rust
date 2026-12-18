@@ -169,6 +169,21 @@ Desktop redesign (2026-10-10, `claude/desktop-redesign`):
   often each step reads every file.
 - [ ] Real run from the desktop shortcut on the real folders (not done by Claude).
 
+## Forget deleted files (2026-12-18, `claude/forget`)
+
+You delete photos you don't want from `Pictures\iPhone Backup`, using the Windows Photos app or File Explorer. Today the backup treats every deletion as damage. If the source file is still in iCloud, the import quietly puts the photo back. If it isn't, the check stops with "The system cannot find the file specified". This happened on 2026-12-16 (3 files) and 2026-12-18 (8 files).
+
+Decisions (2026-12-18): a deletion counts only after you confirm a list in the app, and forgetting also removes the Photo Backups copy.
+
+- [ ] F1 Catalog: `forget::deleted(library)` lists recorded files that are gone, leaving out renames. It is read-only. `forget::forget(library, archive, confirmed)` snapshots the catalog, then removes the confirmed entries that are still gone. It records their hashes in a new `forgotten` table, and drops their live-pair links. A surviving sidecar of a forgotten photo becomes its own asset. Accept: after forget, `check` is clean; an entry that reappeared before forget is kept; a rename is never listed as deleted.
+- [ ] F2 Import and check skip forgotten files: a source file whose hash is forgotten isn't copied back, and `check` counts it as forgotten instead of "not backed up". Reindex that adopts the file again clears it from `forgotten`. Accept: a forgotten file still in the source stays out of the library after two imports, and `check` stays clean.
+- [ ] F3 Photo Backups: forget removes the archive copy at the same path when its hash matches, and keeps any copy that doesn't match and reports it. Accept: the matching copy is gone, a mismatched copy is kept, and the next archive run verifies its new manifest. Older recovery lists still name the files, so restore from the newest list.
+- [ ] F4 Desktop app: the backup looks for deleted files before it imports. If it finds any, it stops without an error and lists them, with **Forget these N files** and **Cancel**. Forget runs F1 and F3, then the full backup. Accept: a backup run with a deleted file shows the list and never reports a failure; after Forget the run finishes and Photo Backups no longer has the file.
+- [ ] F5 Console: `photoxfer forget --to <library> --archive <archive>` lists deleted files; with `--yes` it forgets them. Accept: without `--yes` nothing changes.
+- [ ] F6 Real run: forget the 8 `_unsorted` files deleted on 2026-12-18. Accept: the desktop backup finishes, and the files are gone from both copies.
+
+Not included: un-forget a file (restore it from the Recycle Bin, then run reindex), and moving archive copies to the Windows Recycle Bin (OneDrive's own recycle bin keeps them about 30 days).
+
 ## Improvements (2026-10-13)
 
 Picked from a review of open gaps. One branch and PR each. Code is delegated through
@@ -238,7 +253,7 @@ Next, in order:
 
 Needed later, only if the need appears:
 
-- A command to forget a library file that you deleted on purpose. Today `check` fails on a missing file until you restore it.
+- A command to forget a library file that you deleted on purpose. Being built: see "Forget deleted files (2026-12-18)".
 - Repair for a damaged library copy (see Known gaps).
 - Phase 0 USB import, still parked.
 
