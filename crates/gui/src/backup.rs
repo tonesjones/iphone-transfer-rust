@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
-use photoxfer_core::{archive, check, import};
+use photoxfer_core::{
+    archive, check,
+    forget::{self, Deleted, ForgetReport},
+    import,
+};
 
 #[derive(Clone)]
 pub struct Folders {
@@ -19,6 +23,9 @@ pub enum Event {
     /// Fraction of the whole backup done, from 0.0 to 1.0. Never decreases.
     Progress(f32),
     Failed(String),
+    /// Files gone from the saved library. The backup stopped before saving, so you can confirm.
+    Deleted(Vec<Deleted>),
+    Forgot(ForgetReport),
     Finished,
 }
 
@@ -130,8 +137,33 @@ fn overall(step: usize, done: f32) -> Event {
     Event::Progress(before + WEIGHTS[step] * done.clamp(0.0, 1.0))
 }
 
-pub fn run(folders: &Folders, mut report: impl FnMut(Event)) {
-    let result = (|| -> anyhow::Result<()> {
+/// What a backup does with files gone from the saved library.
+pub enum Deletions {
+    /// Stop with [`Event::Deleted`] before the import can put any of them back.
+    Ask,
+    /// Forget these first, in the catalog and in Photo Backups.
+    Forget(Vec<Deleted>),
+    /// Back up as usual: the import restores those still in the source folder.
+    PutBack,
+}
+
+pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event)) {
+    let result = (|| -> anyhow::Result<bool> {
+        match deletions {
+            Deletions::Forget(confirmed) => report(Event::Forgot(forget::forget(
+                &folders.library,
+                Some(&folders.archive),
+                &confirmed,
+            )?)),
+            Deletions::Ask if folders.library.join("library.db").is_file() => {
+                let found = forget::deleted(&folders.library)?;
+                if !found.is_empty() {
+                    report(Event::Deleted(found));
+                    return Ok(false);
+                }
+            }
+            _ => {}
+        }
         report(Event::Started(0));
         let saved =
             import::import_folder_with_progress(&folders.source, &folders.library, &mut |done| {
@@ -148,8 +180,10 @@ pub fn run(folders: &Folders, mut report: impl FnMut(Event)) {
         report(Event::Completed(
             0,
             format!(
-                "{} newly saved · {} already saved",
-                saved.copied, saved.skipped
+                "{} newly saved · {} already saved{}",
+                saved.copied,
+                saved.skipped,
+                removed_by_you(saved.forgotten as usize)
             ),
             saved.found,
         ));
@@ -186,9 +220,10 @@ pub fn run(folders: &Folders, mut report: impl FnMut(Event)) {
         report(Event::Completed(
             1,
             format!(
-                "{} files verified · covers all {} source files",
+                "{} files verified · covers all {} source files{}",
                 checked.verified_library_files,
-                checked.safe.len()
+                checked.safe.len(),
+                removed_by_you(checked.forgotten.len())
             ),
             checked.verified_library_files as u64,
         ));
@@ -205,11 +240,20 @@ pub fn run(folders: &Folders, mut report: impl FnMut(Event)) {
             ),
             second.verified as u64,
         ));
-        Ok(())
+        Ok(true)
     })();
     match result {
-        Ok(()) => report(Event::Finished),
+        Ok(true) => report(Event::Finished),
+        Ok(false) => {}
         Err(error) => report(Event::Failed(format!("{error:#}"))),
+    }
+}
+
+fn removed_by_you(count: usize) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(" · {count} you removed")
     }
 }
 
@@ -299,7 +343,7 @@ mod tests {
         std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
         for _ in 0..2 {
             let mut events = Vec::new();
-            run(&f, |event| events.push(event));
+            run(&f, Deletions::Ask, |event| events.push(event));
             assert!(matches!(events.last(), Some(Event::Finished)));
         }
         let db = photoxfer_core::db::Db::open_read_only(&f.library.join("library.db")).unwrap();
@@ -307,12 +351,45 @@ mod tests {
         drop(db);
         std::fs::remove_file(f.library.join(&path)).unwrap();
         let mut events = Vec::new();
-        run(&f, |event| events.push(event));
+        run(&f, Deletions::Ask, |event| events.push(event));
+        assert!(matches!(events.as_slice(), [Event::Deleted(found)] if found[0].path == path));
+        assert!(!f.library.join(&path).exists());
+        events.clear();
+        run(&f, Deletions::PutBack, |event| events.push(event));
         assert!(matches!(events.last(), Some(Event::Finished)));
         assert_eq!(
             std::fs::read(f.library.join(path)).unwrap(),
             b"photo fixture"
         );
+    }
+
+    #[test]
+    fn forgetting_a_deleted_file_finishes_and_clears_photo_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let f = folders(temp.path());
+        std::fs::create_dir(&f.source).unwrap();
+        std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
+        run(&f, Deletions::Ask, |_| {});
+        let db = photoxfer_core::db::Db::open_read_only(&f.library.join("library.db")).unwrap();
+        let (_, path) = db.recorded_files().unwrap().remove(0);
+        drop(db);
+        assert!(f.archive.join(&path).is_file());
+        std::fs::remove_file(f.library.join(&path)).unwrap();
+        let mut found = Vec::new();
+        run(&f, Deletions::Ask, |event| {
+            if let Event::Deleted(list) = event {
+                found = list;
+            }
+        });
+        let mut events = Vec::new();
+        run(&f, Deletions::Forget(found), |event| events.push(event));
+        assert!(
+            matches!(events.first(), Some(Event::Forgot(r)) if r.archive_removed == [path.clone()])
+        );
+        assert!(matches!(events.last(), Some(Event::Finished)));
+        assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))));
+        assert!(!f.library.join(&path).exists());
+        assert!(!f.archive.join(&path).exists());
     }
 
     #[test]
@@ -324,7 +401,7 @@ mod tests {
             std::fs::write(f.source.join(name), name).unwrap();
         }
         let mut progress = Vec::new();
-        run(&f, |event| {
+        run(&f, Deletions::Ask, |event| {
             if let Event::Progress(done) = event {
                 progress.push(done);
             }
@@ -340,13 +417,13 @@ mod tests {
         let f = folders(temp.path());
         std::fs::create_dir(&f.source).unwrap();
         std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
-        run(&f, |_| {});
+        run(&f, Deletions::Ask, |_| {});
         let db = photoxfer_core::db::Db::open_read_only(&f.library.join("library.db")).unwrap();
         let (_, path) = db.recorded_files().unwrap().remove(0);
         drop(db);
         std::fs::write(f.library.join(&path), b"damaged").unwrap();
         let mut events = Vec::new();
-        run(&f, |event| events.push(event));
+        run(&f, Deletions::Ask, |event| events.push(event));
         assert!(matches!(events.last(), Some(Event::Failed(_))));
         assert!(
             !events

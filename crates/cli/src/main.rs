@@ -32,6 +32,16 @@ enum Command {
         #[arg(long)]
         to: PathBuf,
     },
+    /// List files you deleted from the library; with --yes, forget them in the catalog and
+    /// remove their copies from --archive.
+    Forget {
+        #[arg(long)]
+        to: PathBuf,
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Find a saved file by its original name or source path.
     Find {
         text: String,
@@ -84,6 +94,12 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Import { from, to } => {
             let report = photoxfer_core::import::import_folder(&from, &to)?;
+            if report.forgotten > 0 {
+                println!(
+                    "Skipped {} files you deleted from the library and forgot.",
+                    report.forgotten
+                );
+            }
             println!(
                 "Photos, videos, and related files found in the source folder: {}",
                 report.found
@@ -177,6 +193,30 @@ fn main() -> anyhow::Result<()> {
             }
             if !report.errors.is_empty() {
                 std::process::exit(1);
+            }
+        }
+        Command::Forget { to, archive, yes } => {
+            let found = photoxfer_core::forget::deleted(&to)?;
+            for entry in &found {
+                println!("Deleted from the library: {}", entry.path);
+            }
+            if found.is_empty() {
+                println!("No deleted files.");
+            } else if !yes {
+                println!(
+                    "{} deleted files. Nothing changed; add --yes to forget them.",
+                    found.len()
+                );
+            } else {
+                let report = photoxfer_core::forget::forget(&to, archive.as_deref(), &found)?;
+                println!(
+                    "Forgot {} files; removed {} copies from the archive.",
+                    report.forgotten.len(),
+                    report.archive_removed.len()
+                );
+                for path in &report.archive_kept {
+                    println!("Kept in the archive because it differs: {path}");
+                }
             }
         }
         Command::Find { text, to } => {

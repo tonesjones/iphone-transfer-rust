@@ -1,4 +1,5 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub struct Db {
@@ -92,6 +93,23 @@ impl Db {
             .collect()
     }
 
+    /// Hashes of files you deleted from the library and confirmed. A catalog from before the
+    /// `forgotten` table, opened read-only, has none.
+    pub fn forgotten_hashes(&self) -> rusqlite::Result<HashSet<String>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='forgotten')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Ok(HashSet::new());
+        }
+        self.conn
+            .prepare("SELECT hash FROM forgotten")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+
     pub fn open_in_memory() -> rusqlite::Result<Db> {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -109,7 +127,8 @@ impl Db {
             CREATE TABLE IF NOT EXISTS sidecars(sidecar_hash TEXT PRIMARY KEY, asset_hash TEXT NOT NULL REFERENCES assets(hash), library_path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, copied INTEGER, skipped INTEGER, failed INTEGER, errors TEXT);
             CREATE TABLE IF NOT EXISTS source_files(hash TEXT NOT NULL, original_name TEXT NOT NULL, source_path TEXT NOT NULL, PRIMARY KEY(hash,source_path));
-            CREATE TABLE IF NOT EXISTS renames(hash TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT NOT NULL, PRIMARY KEY(hash,old_path,new_path));")?;
+            CREATE TABLE IF NOT EXISTS renames(hash TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT NOT NULL, PRIMARY KEY(hash,old_path,new_path));
+            CREATE TABLE IF NOT EXISTS forgotten(hash TEXT PRIMARY KEY, library_path TEXT NOT NULL, forgotten_at TEXT NOT NULL);")?;
         let has_date_basis: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name='date_basis')",
             [],
@@ -136,6 +155,8 @@ impl Db {
 
     pub fn insert_asset(&self, a: &AssetRow) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO assets(hash,kind,taken_at,date_basis,library_path,imported_at) VALUES(?1,?2,?3,?4,?5,?6)", params![a.hash, a.kind, a.taken_at, a.taken_at.as_ref().map(|_| "metadata"), a.library_path, chrono::Local::now().to_rfc3339()])?;
+        self.conn
+            .execute("DELETE FROM forgotten WHERE hash=?1", [&a.hash])?;
         Ok(())
     }
 
@@ -197,6 +218,8 @@ impl Db {
         library_path: &str,
     ) -> rusqlite::Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO sidecars(sidecar_hash,asset_hash,library_path) VALUES(?1,?2,?3)", params![sidecar_hash, asset_hash, library_path])?;
+        self.conn
+            .execute("DELETE FROM forgotten WHERE hash=?1", [sidecar_hash])?;
         Ok(())
     }
 
