@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
@@ -16,15 +17,33 @@ pub struct Rename {
     pub new: String,
 }
 
-/// Pair each recorded file that is gone with an unrecorded library file of identical contents.
-/// Read-only. Unrecorded files are only hashed when something recorded is missing.
+/// Pair each recorded file that is gone with an unrecorded library file of identical contents, and
+/// each recorded file whose name changed only in letter case with its new spelling. `library` must
+/// be canonical. Read-only. Unrecorded files are only hashed when something recorded is missing.
 pub fn detect(library: &Path, recorded: &[(String, String)], untracked: &[PathBuf]) -> Vec<Rename> {
-    let missing: Vec<_> = recorded
-        .iter()
-        .filter(|(_, relative)| !matches!(library.join(relative).try_exists(), Ok(true)))
-        .collect();
-    if missing.is_empty() || untracked.is_empty() {
+    if untracked.is_empty() {
         return Vec::new();
+    }
+    let mut untracked: HashSet<&PathBuf> = untracked.iter().collect();
+    let mut missing = Vec::new();
+    let mut renames = Vec::new();
+    for (expected, old) in recorded {
+        let path = library.join(old);
+        if !matches!(path.try_exists(), Ok(true)) {
+            missing.push((expected, old));
+        } else if let Ok(actual) = fs::canonicalize(&path)
+            && untracked.remove(&actual)
+        {
+            // Windows finds the file under either spelling; canonicalize gives the one on disk.
+            renames.push(Rename {
+                hash: expected.clone(),
+                old: old.clone(),
+                new: relative(library, &actual),
+            });
+        }
+    }
+    if missing.is_empty() {
+        return renames;
     }
     let mut by_hash: HashMap<String, Vec<&PathBuf>> = HashMap::new();
     for path in untracked {
@@ -32,18 +51,13 @@ pub fn detect(library: &Path, recorded: &[(String, String)], untracked: &[PathBu
             by_hash.entry(h).or_default().push(path);
         }
     }
-    let mut renames = Vec::new();
     for (expected, old) in missing {
         let Some(paths) = by_hash.get_mut(expected) else {
             continue;
         };
         paths.sort();
         if let Some(path) = paths.first().copied() {
-            let new = path
-                .strip_prefix(library)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace(std::path::MAIN_SEPARATOR, "/");
+            let new = relative(library, path);
             paths.remove(0);
             renames.push(Rename {
                 hash: expected.clone(),
@@ -53,6 +67,13 @@ pub fn detect(library: &Path, recorded: &[(String, String)], untracked: &[PathBu
         }
     }
     renames
+}
+
+fn relative(library: &Path, path: &Path) -> String {
+    path.strip_prefix(library)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// Detect renames in `library` against the catalog in `db`.

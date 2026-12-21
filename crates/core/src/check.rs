@@ -26,6 +26,8 @@ pub struct CheckReport {
     /// Source files you deleted from the library and chose to forget. Not a problem.
     pub forgotten: Vec<PathBuf>,
     pub ignored: u64,
+    /// Source files of a type photoxfer doesn't save. Worth a warning, but not a failure.
+    pub unsupported: Vec<PathBuf>,
     pub errors: Vec<String>,
 }
 
@@ -94,6 +96,7 @@ pub fn check_with_progress(
         .with_context(|| format!("source {} not found", source.display()))?;
     walk(&source, &library, &mut source_files, &mut scan);
     report.ignored = scan.ignored;
+    report.unsupported = scan.unsupported;
     report.errors.extend(scan.errors);
 
     // Walk both trees first so the hashing below can report progress against a known total.

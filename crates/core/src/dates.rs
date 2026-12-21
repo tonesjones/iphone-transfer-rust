@@ -1,5 +1,5 @@
 use anyhow::{Context, bail};
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeDelta};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 use std::fs;
@@ -278,12 +278,18 @@ pub struct UndatedRow {
     pub suggested: Option<NaiveDateTime>,
 }
 
+fn local(time: std::io::Result<std::time::SystemTime>) -> Option<NaiveDateTime> {
+    time.ok()
+        .map(|time| DateTime::<Local>::from(time).naive_local())
+}
+
 pub fn undated(library: &Path) -> anyhow::Result<Vec<UndatedRow>> {
     let db = crate::db::Db::open_read_only(&library.join("library.db"))?;
     let mut stmt = db.conn.prepare(
         "SELECT a.library_path,
                 (SELECT group_concat(original_name, ', ') FROM (SELECT DISTINCT original_name FROM source_files WHERE hash=a.hash ORDER BY original_name)),
-                (SELECT group_concat(source_path, char(10)) FROM (SELECT source_path FROM source_files WHERE hash=a.hash ORDER BY source_path))
+                (SELECT group_concat(source_path, char(10)) FROM (SELECT source_path FROM source_files WHERE hash=a.hash ORDER BY source_path)),
+                a.imported_at
          FROM assets a
          WHERE a.taken_at IS NULL AND a.kind!='sidecar'
          ORDER BY a.library_path",
@@ -293,27 +299,30 @@ pub fn undated(library: &Path) -> anyhow::Result<Vec<UndatedRow>> {
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?.unwrap_or_default(),
             row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
     let mut result = Vec::new();
     for row in rows {
-        let (library_path, original_names, sources) = row?;
+        let (library_path, original_names, sources, imported_at) = row?;
         let metadata = sources
             .as_deref()
             .unwrap_or_default()
             .lines()
             .map(std::path::PathBuf::from)
             .find_map(|path| std::fs::metadata(path).ok());
-        let created = metadata.as_ref().and_then(|meta| {
-            meta.created()
-                .ok()
-                .map(|time| DateTime::<Local>::from(time).naive_local())
-        });
-        let modified = metadata.as_ref().and_then(|meta| {
-            meta.modified()
-                .ok()
-                .map(|time| DateTime::<Local>::from(time).naive_local())
-        });
+        let mut created = metadata.as_ref().and_then(|meta| local(meta.created()));
+        let mut modified = metadata.as_ref().and_then(|meta| local(meta.modified()));
+        if metadata.is_none()
+            && let Ok(saved) = std::fs::metadata(library.join(&library_path))
+            && let Ok(imported) = DateTime::parse_from_rfc3339(&imported_at)
+        {
+            // The saved copy keeps the source's dates. Copies made before it did carry the time
+            // of the import instead, which says nothing about the photo.
+            let cutoff = imported.with_timezone(&Local).naive_local() - TimeDelta::hours(1);
+            created = local(saved.created()).filter(|time| *time < cutoff);
+            modified = local(saved.modified()).filter(|time| *time < cutoff);
+        }
         let suggested = match (created, modified) {
             (Some(created), Some(modified)) => Some(created.min(modified)),
             (Some(date), None) | (None, Some(date)) => Some(date),

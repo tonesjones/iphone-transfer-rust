@@ -116,6 +116,7 @@ fn main() -> anyhow::Result<()> {
             for error in report.errors {
                 println!("{error}");
             }
+            print_unsupported(&report.unsupported);
             if report.failed > 0 {
                 std::process::exit(1);
             }
@@ -158,13 +159,14 @@ fn main() -> anyhow::Result<()> {
             }
             if !report.untracked.is_empty() {
                 println!(
-                    "Repair the catalog: photoxfer reindex --to \"{}\"",
-                    display_path(&to)
+                    "Repair the catalog: {}",
+                    photoxfer_core::reindex::command(&to)
                 );
             }
             for error in &report.errors {
                 println!("Could not read: {error}");
             }
+            print_unsupported(&report.unsupported);
             if !clean {
                 std::process::exit(1);
             }
@@ -173,6 +175,9 @@ fn main() -> anyhow::Result<()> {
             let report = photoxfer_core::reindex::reindex(&to)?;
             if let Some(snapshot) = &report.restored_from {
                 println!("Catalog restored from: {}", display_path(snapshot));
+            }
+            for (old, new) in &report.renamed {
+                println!("Renamed since import: {old} -> {new}");
             }
             println!("Files added to the catalog: {}", report.adopted.len());
             for path in &report.adopted {
@@ -197,15 +202,20 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Forget { to, archive, yes } => {
             let found = photoxfer_core::forget::deleted(&to)?;
+            let pending = photoxfer_core::forget::pending(&to)?;
             for entry in &found {
                 println!("Deleted from the library: {}", entry.path);
             }
-            if found.is_empty() {
+            for entry in &pending {
+                println!("Forgotten, but still in the archive: {}", entry.path);
+            }
+            if found.is_empty() && pending.is_empty() {
                 println!("No deleted files.");
             } else if !yes {
                 println!(
-                    "{} deleted files. Nothing changed; add --yes to forget them.",
-                    found.len()
+                    "{} deleted files, {} archive copies left to remove. Nothing changed; add --yes to finish.",
+                    found.len(),
+                    pending.len()
                 );
             } else {
                 let report = photoxfer_core::forget::forget(&to, archive.as_deref(), &found)?;
@@ -216,6 +226,13 @@ fn main() -> anyhow::Result<()> {
                 );
                 for path in &report.archive_kept {
                     println!("Kept in the archive because it differs: {path}");
+                }
+                for (path, error) in &report.archive_failed {
+                    println!("Could not remove from the archive: {path}: {error}");
+                }
+                if !report.archive_failed.is_empty() {
+                    println!("Run the same command again to retry.");
+                    std::process::exit(1);
                 }
             }
         }
@@ -297,6 +314,19 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_unsupported(paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    println!(
+        "Not backed up, because PhotoXfer doesn't save this file type: {}",
+        paths.len()
+    );
+    for path in paths {
+        println!("  {}", display_path(path));
+    }
 }
 
 fn display_path(path: &Path) -> String {

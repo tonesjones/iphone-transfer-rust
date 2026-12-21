@@ -34,6 +34,15 @@ impl Db {
         Ok(db)
     }
 
+    /// [`Db::open`] for a library that must already have a catalog, so none is created by accident.
+    pub fn open_existing(library: &Path) -> anyhow::Result<Db> {
+        let path = library.join("library.db");
+        if !path.is_file() {
+            anyhow::bail!("{} has no library.db", library.display());
+        }
+        Ok(Db::open(&path)?)
+    }
+
     pub fn open_read_only(path: &Path) -> rusqlite::Result<Db> {
         Ok(Db {
             conn: Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
@@ -53,7 +62,10 @@ impl Db {
             .open(&path)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         drop(reservation);
-        if let Err(error) = self.conn.backup("main", &path, None) {
+        if let Err(error) = self
+            .conn
+            .backup("main", &path, None::<fn(rusqlite::backup::Progress)>)
+        {
             let _ = std::fs::remove_file(&path);
             return Err(error);
         }
@@ -110,6 +122,15 @@ impl Db {
             .collect()
     }
 
+    /// False for a catalog from before `forget` could be retried, opened read-only.
+    pub(crate) fn has_pending_column(&self) -> rusqlite::Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('forgotten') WHERE name='archive_pending')",
+            [],
+            |r| r.get(0),
+        )
+    }
+
     pub fn open_in_memory() -> rusqlite::Result<Db> {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -137,6 +158,12 @@ impl Db {
         if !has_date_basis {
             self.conn
                 .execute("ALTER TABLE assets ADD COLUMN date_basis TEXT", [])?;
+        }
+        if !self.has_pending_column()? {
+            self.conn.execute(
+                "ALTER TABLE forgotten ADD COLUMN archive_pending INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         self.conn.execute(
             "UPDATE assets SET date_basis='metadata' WHERE taken_at IS NOT NULL AND date_basis IS NULL",

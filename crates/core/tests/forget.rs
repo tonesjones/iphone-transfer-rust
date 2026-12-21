@@ -4,7 +4,7 @@ use photoxfer_core::{
     archive::{archive, verify},
     check::check,
     db::Db,
-    forget::{deleted, forget},
+    forget::{deleted, forget, pending},
     import::import_folder,
     reindex::reindex,
 };
@@ -173,4 +173,44 @@ fn reindex_of_a_restored_file_clears_forgotten() {
     let checked = check(&s.inbox, &s.library).unwrap();
     assert!(checked.is_clean(), "{checked:?}");
     assert_eq!((checked.safe.len(), checked.forgotten.len()), (2, 0));
+}
+
+#[test]
+fn archive_copy_that_cannot_be_removed_is_retried() {
+    let s = two_photos();
+    let (first, second) = (
+        saved_path(&s.library, "img_1"),
+        saved_path(&s.library, "img_2"),
+    );
+    for path in [&first, &second] {
+        fs::remove_file(s.library.join(path)).unwrap();
+    }
+    // A folder in the copy's place can't be read as a file, on any platform.
+    let blocked = s.archive.join(&first);
+    let bytes = fs::read(&blocked).unwrap();
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir(&blocked).unwrap();
+
+    let report = forget(&s.library, Some(&s.archive), &deleted(&s.library).unwrap()).unwrap();
+    assert_eq!(report.forgotten.len(), 2);
+    assert_eq!(report.archive_removed, vec![second]);
+    assert_eq!(report.archive_failed.len(), 1);
+    assert_eq!(pending(&s.library).unwrap()[0].path, first);
+
+    fs::remove_dir(&blocked).unwrap();
+    fs::write(&blocked, bytes).unwrap();
+    let report = forget(&s.library, Some(&s.archive), &[]).unwrap();
+    assert_eq!(report.archive_removed, vec![first]);
+    assert!(!blocked.exists());
+    assert!(pending(&s.library).unwrap().is_empty());
+}
+
+#[test]
+fn forgetting_without_an_archive_leaves_nothing_to_retry() {
+    let s = two_photos();
+    let path = saved_path(&s.library, "img_2");
+    fs::remove_file(s.library.join(&path)).unwrap();
+    forget(&s.library, None, &deleted(&s.library).unwrap()).unwrap();
+    assert!(pending(&s.library).unwrap().is_empty());
+    assert!(s.archive.join(path).is_file());
 }

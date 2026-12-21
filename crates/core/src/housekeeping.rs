@@ -42,7 +42,7 @@ fn valid_stem(stem: &str) -> bool {
         && bytes[bytes.len() - 1] == b'Z'
 }
 
-fn snapshots(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn snapshots(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     if !real_directory(dir)? {
         return Ok(Vec::new());
     }

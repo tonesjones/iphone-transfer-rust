@@ -30,6 +30,18 @@ pub struct ForgetReport {
     pub archive_removed: Vec<String>,
     /// Archive copies kept because their contents differ from the forgotten file.
     pub archive_kept: Vec<String>,
+    /// Archive copies that couldn't be removed this time, with the reason. The next [`forget`]
+    /// with an archive tries them again.
+    pub archive_failed: Vec<(String, String)>,
+}
+
+impl ForgetReport {
+    pub fn is_empty(&self) -> bool {
+        self.forgotten.is_empty()
+            && self.archive_removed.is_empty()
+            && self.archive_kept.is_empty()
+            && self.archive_failed.is_empty()
+    }
 }
 
 /// Read-only: recorded files that are gone from the library, leaving out renamed files.
@@ -48,6 +60,33 @@ pub fn deleted(library: &Path) -> anyhow::Result<Vec<Deleted>> {
     gone(&library, &db, &renamed)
 }
 
+/// Read-only: files you already forgot whose archive copy still has to be removed.
+pub fn pending(library: &Path) -> anyhow::Result<Vec<Deleted>> {
+    let db_path = library.join("library.db");
+    if !db_path.is_file() {
+        return Ok(Vec::new());
+    }
+    pending_in(&Db::open_read_only(&db_path)?)
+}
+
+fn pending_in(db: &Db) -> anyhow::Result<Vec<Deleted>> {
+    if !db.has_pending_column()? {
+        return Ok(Vec::new());
+    }
+    Ok(db
+        .conn
+        .prepare(
+            "SELECT hash,library_path FROM forgotten WHERE archive_pending=1 ORDER BY library_path",
+        )?
+        .query_map([], |r| {
+            Ok(Deleted {
+                hash: r.get(0)?,
+                path: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 fn gone(library: &Path, db: &Db, renamed: &HashSet<String>) -> anyhow::Result<Vec<Deleted>> {
     let mut found = Vec::new();
     for (hash, path) in db.recorded_files()? {
@@ -60,8 +99,9 @@ fn gone(library: &Path, db: &Db, renamed: &HashSet<String>) -> anyhow::Result<Ve
 }
 
 /// Remove the confirmed deleted files from the catalog, so imports don't copy them back, and
-/// remove matching copies from `archive`. An entry whose file came back is kept. The catalog is
-/// snapshotted to `.catalog-backups` first. Library media is never touched.
+/// remove matching copies from `archive`, along with any an earlier call couldn't remove. An entry
+/// whose file came back is kept. The catalog is snapshotted to `.catalog-backups` before entries
+/// are removed. Library media is never touched.
 pub fn forget(
     library: &Path,
     archive: Option<&Path>,
@@ -69,7 +109,7 @@ pub fn forget(
 ) -> anyhow::Result<ForgetReport> {
     let library = fs::canonicalize(library)?;
     let _lock = lock_library(&library)?;
-    let db = Db::open(&library.join("library.db"))?;
+    let db = Db::open_existing(&library)?;
     renames::reconcile(&library, &db)?;
     let still_gone: HashSet<_> = gone(&library, &db, &HashSet::new())?.into_iter().collect();
     let chosen: Vec<_> = confirmed
@@ -77,20 +117,40 @@ pub fn forget(
         .filter(|entry| still_gone.contains(*entry))
         .collect();
     let mut report = ForgetReport::default();
-    if chosen.is_empty() {
-        return Ok(report);
+    if !chosen.is_empty() {
+        remove_entries(&library, &db, &chosen, archive.is_some(), &mut report)?;
     }
+    if let Some(archive) = archive {
+        for entry in pending_in(&db)? {
+            if let Err(error) = remove_archive_copy(&db, archive, &entry, &mut report) {
+                report
+                    .archive_failed
+                    .push((entry.path, format!("{error:#}")));
+            }
+        }
+    }
+    Ok(report)
+}
 
+/// Take `chosen` out of the catalog. `archived` marks their archive copies for removal, so an
+/// interrupted run can finish later.
+fn remove_entries(
+    library: &Path,
+    db: &Db,
+    chosen: &[&Deleted],
+    archived: bool,
+    report: &mut ForgetReport,
+) -> anyhow::Result<()> {
     let snapshot = db.snapshot(&library.join(".catalog-backups"))?;
     let now = chrono::Local::now().to_rfc3339();
     let tx = db.conn.unchecked_transaction()?;
-    for entry in &chosen {
+    for entry in chosen {
         tx.execute(
             "DELETE FROM sidecars WHERE sidecar_hash=?1 AND library_path=?2",
             params![entry.hash, entry.path],
         )?;
     }
-    for entry in &chosen {
+    for entry in chosen {
         let is_asset: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM assets WHERE hash=?1 AND library_path=?2)",
             params![entry.hash, entry.path],
@@ -112,31 +172,36 @@ pub fn forget(
             tx.execute("DELETE FROM assets WHERE hash=?1", [&entry.hash])?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO forgotten(hash,library_path,forgotten_at) VALUES(?1,?2,?3)",
-            params![entry.hash, entry.path, now],
+            "INSERT OR REPLACE INTO forgotten(hash,library_path,forgotten_at,archive_pending) \
+             VALUES(?1,?2,?3,?4)",
+            params![entry.hash, entry.path, now, archived],
         )?;
         report.forgotten.push(entry.path.clone());
     }
     tx.commit()?;
     prune_snapshots(&library.join(".catalog-backups"), KEEP, &snapshot)?;
+    Ok(())
+}
 
-    if let Some(archive) = archive {
-        for entry in &chosen {
-            let target = archive.join(relative_path(&entry.path)?);
-            match hash::hash_file(&target) {
-                Ok(actual) if actual == entry.hash => {
-                    fs::remove_file(&target)
-                        .with_context(|| format!("could not remove {}", target.display()))?;
-                    report.archive_removed.push(entry.path.clone());
-                }
-                Ok(_) => report.archive_kept.push(entry.path.clone()),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("could not read {}", target.display()));
-                }
-            }
+fn remove_archive_copy(
+    db: &Db,
+    archive: &Path,
+    entry: &Deleted,
+    report: &mut ForgetReport,
+) -> anyhow::Result<()> {
+    let target = archive.join(relative_path(&entry.path)?);
+    match hash::hash_file(&target) {
+        Ok(actual) if actual == entry.hash => {
+            fs::remove_file(&target)?;
+            report.archive_removed.push(entry.path.clone());
         }
+        Ok(_) => report.archive_kept.push(entry.path.clone()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
-    Ok(report)
+    db.conn.execute(
+        "UPDATE forgotten SET archive_pending=0 WHERE hash=?1",
+        [&entry.hash],
+    )?;
+    Ok(())
 }

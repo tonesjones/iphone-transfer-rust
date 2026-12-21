@@ -13,7 +13,7 @@ pub enum MediaKind {
     Other,
 }
 
-/// Classify by lowercase extension: heic/heif/jpg/jpeg/png/dng → Photo; mov/mp4/m4v → Video; aae → Sidecar.
+/// Classify by lowercase extension: common photo formats → Photo; mov/mp4/m4v/3gp → Video; aae → Sidecar.
 pub fn kind_for(path: &std::path::Path) -> MediaKind {
     match path
         .extension()
@@ -21,11 +21,21 @@ pub fn kind_for(path: &std::path::Path) -> MediaKind {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some("heic" | "heif" | "jpg" | "jpeg" | "png" | "dng") => MediaKind::Photo,
-        Some("mov" | "mp4" | "m4v") => MediaKind::Video,
+        Some(
+            "heic" | "heif" | "jpg" | "jpeg" | "png" | "dng" | "gif" | "webp" | "tif" | "tiff"
+            | "bmp" | "avif",
+        ) => MediaKind::Photo,
+        Some("mov" | "mp4" | "m4v" | "3gp") => MediaKind::Video,
         Some("aae") => MediaKind::Sidecar,
         _ => MediaKind::Other,
     }
+}
+
+/// Files Windows creates in photo folders, which nobody needs backed up.
+pub fn is_system_file(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
+    })
 }
 
 /// Capture time from EXIF DateTimeOriginal (photos) or QuickTime creation date (videos).
@@ -71,6 +81,7 @@ mod tests {
     #[test]
     fn classifies_extensions_case_insensitively() {
         assert_eq!(kind_for(std::path::Path::new("X.HEIC")), MediaKind::Photo);
+        assert_eq!(kind_for(std::path::Path::new("X.GIF")), MediaKind::Photo);
         assert_eq!(kind_for(std::path::Path::new("X.MOV")), MediaKind::Video);
         assert_eq!(kind_for(std::path::Path::new("X.AAE")), MediaKind::Sidecar);
         assert_eq!(kind_for(std::path::Path::new("X.txt")), MediaKind::Other);

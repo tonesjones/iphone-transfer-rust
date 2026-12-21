@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::{
     db::{AssetRow, Db},
     hash,
-    housekeeping::{KEEP, prune_snapshots, remove_partials},
+    housekeeping::{KEEP, prune_snapshots, remove_partials, snapshots},
     layout,
     metadata::{self, MediaKind},
-    pairing,
+    pairing, reindex,
 };
 use anyhow::{Context, bail};
 
@@ -20,6 +20,8 @@ pub struct ImportReport {
     pub skipped: u64,
     pub failed: u64,
     pub ignored: u64,
+    /// The ignored files that aren't Windows' own, such as documents: these are not backed up.
+    pub unsupported: Vec<PathBuf>,
     /// Source files you deleted from the library and chose to forget; never copied again.
     pub forgotten: u64,
     pub errors: Vec<String>,
@@ -59,9 +61,11 @@ pub(crate) fn walk(
         }
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => walk(&path, library, files, report),
-            // Only photos, videos and sidecars; skips desktop.ini and similar.
             Ok(kind) if kind.is_file() && metadata::kind_for(&path) == MediaKind::Other => {
                 report.ignored += 1;
+                if !metadata::is_system_file(&path) {
+                    report.unsupported.push(path);
+                }
             }
             Ok(kind) if kind.is_file() => files.push(path),
             Ok(_) => {} // Includes symlinks; never follow them.
@@ -82,9 +86,19 @@ pub fn import_folder_with_progress(
     progress: &mut dyn FnMut(f32),
 ) -> anyhow::Result<ImportReport> {
     fs::create_dir_all(library)?;
+    let shown = library;
     let library = fs::canonicalize(library)?;
     let _lock = lock_library(&library)?;
-    let db = Db::open(&library.join("library.db"))?;
+    let db_path = library.join("library.db");
+    if !db_path.try_exists()? && has_saved_files(&library)? {
+        bail!(
+            "the catalog library.db is missing from {}, which already holds saved files. \
+             Nothing was copied. Rebuild the catalog, then back up again:\n{}",
+            shown.display(),
+            reindex::command(shown)
+        );
+    }
+    let db = Db::open(&db_path)?;
     crate::renames::reconcile(&library, &db)?;
     let forgotten = db.forgotten_hashes()?;
     let id = db.begin_import(&inbox.display().to_string())?;
@@ -244,6 +258,18 @@ pub fn import_folder_with_progress(
     Ok(report)
 }
 
+/// True when the library holds media or catalog snapshots, so a new catalog would be wrong.
+fn has_saved_files(library: &Path) -> anyhow::Result<bool> {
+    let mut files = Vec::new();
+    walk(
+        library,
+        &library.join("library.db"),
+        &mut files,
+        &mut ImportReport::default(),
+    );
+    Ok(!files.is_empty() || !snapshots(&library.join(".catalog-backups"))?.is_empty())
+}
+
 struct TempGuard(PathBuf);
 
 pub(crate) fn lock_library(library: &Path) -> anyhow::Result<File> {
@@ -260,6 +286,23 @@ impl Drop for TempGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+/// Give the copy the source's file dates: undated photos have no other clue to when they were taken.
+/// Best effort, since some drives can't store them and the contents matter more.
+fn keep_times(source: &File, copy: &File) {
+    let Ok(metadata) = source.metadata() else {
+        return;
+    };
+    let mut times = fs::FileTimes::new();
+    if let Ok(modified) = metadata.modified() {
+        times = times.set_modified(modified);
+    }
+    #[cfg(windows)]
+    if let Ok(created) = metadata.created() {
+        times = std::os::windows::fs::FileTimesExt::set_created(times, created);
+    }
+    let _ = copy.set_times(times);
 }
 
 /// Stream, sync, and independently re-hash a same-directory temporary copy before publishing.
@@ -290,6 +333,7 @@ pub fn copy_verified(src: &Path, dest: &Path, expected_hash: &str) -> anyhow::Re
     let copied = (|| -> std::io::Result<()> {
         let mut input = File::open(src)?;
         std::io::copy(&mut input, &mut output)?;
+        keep_times(&input, &output);
         output.sync_all()
     })();
     drop(output);

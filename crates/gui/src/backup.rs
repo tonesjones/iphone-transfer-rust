@@ -18,6 +18,8 @@ pub enum Event {
     Started(usize),
     /// Library paths of files the save step copied, for spot checks.
     Saved(Vec<PathBuf>),
+    /// Source files of a type the app doesn't save.
+    Unsupported(Vec<PathBuf>),
     /// Step index, a one-line summary, and the file count shown on that step's folder.
     Completed(usize, String, u64),
     /// Fraction of the whole backup done, from 0.0 to 1.0. Never decreases.
@@ -105,7 +107,7 @@ pub(crate) fn refuse_restore_folder(
 }
 
 /// Drops the `\\?\` prefix that `canonicalize` adds on Windows.
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix(r"\\?\")
         .map(str::to_owned)
@@ -161,6 +163,13 @@ pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event
                     report(Event::Deleted(found));
                     return Ok(false);
                 }
+                // Archive copies you already agreed to remove, left by an interrupted run.
+                if !forget::pending(&folders.library)?.is_empty() {
+                    let retried = forget::forget(&folders.library, Some(&folders.archive), &[])?;
+                    if !retried.is_empty() {
+                        report(Event::Forgot(retried));
+                    }
+                }
             }
             _ => {}
         }
@@ -177,6 +186,7 @@ pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event
             );
         }
         report(Event::Saved(saved.saved));
+        report(Event::Unsupported(saved.unsupported));
         report(Event::Completed(
             0,
             format!(
@@ -208,8 +218,8 @@ pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event
             );
             if !checked.untracked.is_empty() {
                 problems.push(format!(
-                    "Repair the catalog: photoxfer reindex --to \"{}\"",
-                    folders.library.display()
+                    "Repair the catalog in PowerShell: {}",
+                    photoxfer_core::reindex::command(&folders.library)
                 ));
             }
             bail!(
@@ -390,6 +400,40 @@ mod tests {
         assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))));
         assert!(!f.library.join(&path).exists());
         assert!(!f.archive.join(&path).exists());
+    }
+
+    #[test]
+    fn locked_archive_copy_is_reported_then_removed_by_the_next_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let f = folders(temp.path());
+        std::fs::create_dir(&f.source).unwrap();
+        std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
+        run(&f, Deletions::Ask, |_| {});
+        let db = photoxfer_core::db::Db::open_read_only(&f.library.join("library.db")).unwrap();
+        let (hash, path) = db.recorded_files().unwrap().remove(0);
+        drop(db);
+        std::fs::remove_file(f.library.join(&path)).unwrap();
+        // A folder in the copy's place can't be read as a file, on any platform.
+        let copy = f.archive.join(&path);
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        let confirmed = vec![Deleted {
+            hash,
+            path: path.clone(),
+        }];
+        let mut events = Vec::new();
+        run(&f, Deletions::Forget(confirmed), |event| events.push(event));
+        assert!(matches!(events.first(), Some(Event::Forgot(r)) if r.archive_failed[0].0 == path));
+        assert!(matches!(events.last(), Some(Event::Finished)));
+
+        std::fs::remove_dir(&copy).unwrap();
+        std::fs::write(&copy, b"photo fixture").unwrap();
+        events.clear();
+        run(&f, Deletions::Ask, |event| events.push(event));
+        assert!(
+            matches!(events.first(), Some(Event::Forgot(r)) if r.archive_removed == [path.clone()])
+        );
+        assert!(!copy.exists());
     }
 
     #[test]

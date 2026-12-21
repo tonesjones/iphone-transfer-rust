@@ -1,6 +1,6 @@
 # PhotoXfer
 
-PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and creates a second copy in your local OneDrive folder. The app does not delete photos or verify that OneDrive has uploaded them.
+PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and creates a second copy in your local OneDrive folder. The app never deletes photos from your phone or iCloud. A backup does not verify that OneDrive has uploaded the second copy.
 
 ## Back up your photos
 
@@ -22,6 +22,8 @@ Expand **Your backup folders** to view the locations or open a folder. The defau
 | Read from iCloud | `%USERPROFILE%\iCloudPhotos` |
 | Saved library | `%USERPROFILE%\Pictures\iPhone Backup` |
 | Second copy | `Photo Backups` in your OneDrive folder |
+
+The app saves HEIC, HEIF, JPEG, PNG, DNG, GIF, WebP, TIFF, BMP, and AVIF images, MOV, MP4, M4V, and 3GP videos, and AAE edit files. If the iCloud folder holds any other file type, the backup still finishes, and the app lists those files under **Not backed up**. Copy them yourself before you delete them from iCloud.
 
 The source count can be lower than the saved count. Removing files from iCloud does not remove their saved copies. Files with capture dates go into year and month folders. Files without known dates stay in `_unsorted`.
 
@@ -62,7 +64,7 @@ $manifest = Join-Path $restore 'manifests\library-TIMESTAMP.tsv'
 .\target\release\photoxfer.exe verify --from $restore --manifest $manifest
 ```
 
-The app has no deletion command. Do not disable the whole iCloud library or empty **Recently Deleted** as part of this workflow.
+The app cannot delete photos from your phone or iCloud. Do not disable the whole iCloud library or empty **Recently Deleted** as part of this workflow.
 
 ## Set up the app
 
@@ -118,24 +120,31 @@ The catalog retains source filenames encountered during imports. Nine files from
 
 ## Handle missing or damaged copies
 
-Run the backup again to restore a missing saved copy if the matching source file is still available. Repeat imports check existing files before skipping them.
+If files are gone from the saved library, the desktop app lists them before it saves anything:
+
+- To stop backing up files you deleted on purpose, select **Forget these files**. The app also deletes their copies from **Photo Backups**. If a copy is in use and can't be deleted, the app names it, and the next backup tries again.
+- To restore files that are still in iCloud, select **Put back what's still in iCloud**.
+
+The console shortcut does not ask. It restores every missing file that is still in iCloud.
 
 If a saved copy is damaged, the app preserves it and stops. Keep the damaged file separately, restore the saved copy from a verified source or archive, and run the checks again. There is no automatic repair command.
 
-Imports save database snapshots in the library's `.catalog-backups` folder. The second copy also keeps snapshots and recovery file lists. After a successful import, the app keeps the newest 10 library snapshots and deletes older ones. After a successful archive run, it keeps the newest 10 recovery sets and deletes older ones, removing each snapshot with its file list. It also removes leftover `.partial` temporary files from the library. It never deletes media files, and a failed run deletes nothing.
+Imports save database snapshots in the library's `.catalog-backups` folder. The second copy also keeps snapshots and recovery file lists. After a successful import, the app keeps the newest 10 library snapshots and deletes older ones. After a successful archive run, it keeps the newest 10 recovery sets and deletes older ones, removing each snapshot with its file list. It also removes leftover `.partial` temporary files from the library. This cleanup never deletes media files, and it does not run after a failed import or archive.
 
 ## Date photos that have no date
 
-Photos without a capture date stay in `_unsorted`. To review them, run `photoxfer dates --to <library>`. The command writes `undated.tsv` and changes nothing else. Each row lists the original names, the source file's created and modified times, and a suggested date. The suggested date is an estimate.
+Photos without a capture date stay in `_unsorted`. To review them, run `photoxfer dates --to <library>`. The command writes `undated.tsv` and changes nothing else. Each row lists the original names, the source file's created and modified times, and a suggested date. Saved copies keep the source file's times, so a suggestion is still available after you delete the photo from iCloud. Copies saved before December 21, 2026 don't have those times. The suggested date is an estimate.
 
 To accept a row, fill its `use` column: copy the suggested date to accept the estimate, or type your own date, such as `2022-03-04`. Then run `photoxfer dates --to <library> --apply undated.tsv`. Only filled rows move, to `YYYY/<Month>/YYYY-MM-DD_estimated_<id>.ext`, and the catalog records whether each date is an estimate or manual. Rows you leave blank stay undated. Bytes never change, and the next archive run moves the second copy to match.
 
 ## Rebuild the catalog
 
-If `library.db` is lost or damaged, run `photoxfer reindex --to <library>`. The command restores the catalog from the newest snapshot in `.catalog-backups` that passes an integrity check. It then adds library files that the catalog does not know about and reports duplicates without touching them. It never changes or deletes media, and a second run changes nothing.
+If `library.db` is missing, the backup stops and shows the `reindex` command to run, because saving without the catalog would copy every photo again. If `library.db` is damaged, move it out of the library first. Then run `photoxfer reindex --to <library>`.
+
+If `library.db` is missing, the command restores the catalog from the newest snapshot in `.catalog-backups` that passes an integrity check. It then records renamed files, adds library files that the catalog does not know about, and reports duplicates without touching them. It never changes or deletes media, and a second run changes nothing.
 
 ## Rename files in the saved library
 
-You can rename a saved photo to a name you will recognise later, such as `Sofi Crypto Receipt.png`. Keep the file extension and do not edit the contents. The app matches a renamed file to its catalog entry by contents, so `check` stays clean and lists the rename. The next import or archive records the new name, so `find` can search it, and the archive moves its own copy to the new name instead of keeping two. Older recovery file lists still use the old name, so restore from the newest list.
+You can rename a saved photo to a name you will recognise later, such as `Sofi Crypto Receipt.png`. You can also change only the capitalization. Keep the file extension and do not edit the contents. The app matches a renamed file to its catalog entry by contents, so `check` stays clean and lists the rename. The next import or archive records the new name, so `find` can search it, and the archive moves its own copy to the new name instead of keeping two. Older recovery file lists still use the old name, so restore from the newest list.
 
 Archive checks read every file's contents. OneDrive may download online-only files during each check. To avoid repeated downloads, select **Always keep on this device** for **Photo Backups** in OneDrive. Keeping the files locally uses computer disk space.
