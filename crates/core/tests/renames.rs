@@ -5,6 +5,7 @@ use photoxfer_core::{
     check::check,
     db::Db,
     import::import_folder,
+    reindex::reindex,
 };
 use std::fs;
 
@@ -84,4 +85,34 @@ fn copy_of_a_file_that_still_exists_stays_untracked() {
     let report = check(&inbox, &library).unwrap();
     assert!(report.renamed.is_empty());
     assert_eq!(report.untracked.len(), 1);
+}
+
+#[test]
+fn reindex_never_calls_a_renamed_file_a_duplicate() {
+    let temp = tempfile::tempdir().unwrap();
+    let inbox = temp.path().join("inbox");
+    let library = temp.path().join("library");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("IMG_1.PNG"), common::jpeg_without_exif()).unwrap();
+    import_folder(&inbox, &library).unwrap();
+    let recorded = || {
+        let db = Db::open_read_only(&library.join("library.db")).unwrap();
+        db.recorded_files().unwrap().remove(0).1
+    };
+    let old = recorded();
+    let upper = old.rsplit('/').next().unwrap().to_uppercase();
+    // The first new name differs only in letter case, which Windows treats as the same file.
+    for name in [upper.as_str(), "Receipt.png"] {
+        let old = library.join(recorded());
+        fs::rename(&old, old.with_file_name(name)).unwrap();
+        let checked = check(&inbox, &library).unwrap();
+        assert!(checked.is_clean(), "{checked:?}");
+        assert_eq!(checked.renamed.len(), 1);
+
+        let report = reindex(&library).unwrap();
+        assert!(report.duplicates.is_empty(), "{report:?}");
+        assert_eq!(report.renamed.len(), 1);
+        assert!(recorded().ends_with(name));
+        assert!(check(&inbox, &library).unwrap().renamed.is_empty());
+    }
 }

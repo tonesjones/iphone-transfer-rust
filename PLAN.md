@@ -6,7 +6,7 @@ choice, data model, iPhone gotchas, risks) is in the
 [plan doc](https://claude.ai/code/artifact/2dec4039-e092-4cc2-905f-a121e69d9655). This file tracks
 progress against it.
 
-Last updated: 2026-10-10.
+Last updated: 2026-12-21.
 
 ## Decision 2026-10-10: import from iCloud, park USB
 
@@ -185,6 +185,21 @@ Decisions (2026-12-18): a deletion counts only after you confirm a list in the a
 Status 2026-12-18: F1–F6 done. 124 tests pass. After the real run, `check` is clean (175 library files), `forget` reports no deleted files, the newest manifest (`library-20261218T175613.784221600Z.tsv`) verifies all 176 files, and the 8 files are gone from both copies. Open: 11 photos you deleted only from Photo Backups this morning were copied back by the archive run, because they are still in the library. To drop them, delete them from `Pictures\iPhone Backup` and confirm the list.
 
 Not included: un-forget a file (restore it from the Recycle Bin, then run reindex), and moving archive copies to the Windows Recycle Bin (OneDrive's own recycle bin keeps them about 30 days).
+
+## Review fixes (2026-12-21, `claude/review-fixes`)
+
+From a full code review. Each bug was reproduced on throwaway folders before it was fixed.
+
+- [x] V1 Capitalisation-only renames. `reindex` also records renames first, so it never calls a renamed file a duplicate of itself. Accept: after a rename that changes only letter case, `check` is clean and lists the rename; `reindex` reports no duplicates after either kind of rename.
+- [x] V2 File types. GIF, WebP, TIFF, BMP, AVIF and 3GP are saved like other media. Anything else in the source, except `desktop.ini` and `Thumbs.db`, is listed as not backed up in the console and the desktop app. It is a warning, not a failure. Accept: a GIF is copied and archived; a `.txt` is listed by `import` and `check`, and `check` stays clean.
+- [x] V3 Forget finishes the job. An archive copy that can't be removed is reported and stays marked in the catalog, the other copies are still removed, and the next backup or `forget --archive <archive> --yes` tries again. The app says "Nothing was deleted" only when that is true, and the confirmation lists every file. Accept: with one copy locked, the others go; after unlocking, a retry removes it.
+- [x] V4 Missing catalog. `import` refuses a library that holds media or snapshots but no `library.db`, and prints the `reindex` command. `archive` and `forget` no longer create an empty catalog. Accept: no `-1` copies appear, no `library.db` is created, and `import` works after `reindex`.
+- [x] V5 File dates. Copies keep the source's modified and created times, and `dates` falls back to the saved copy's times when the source is gone. Times close to the import are ignored, because copies made before this fix carry the import time. Accept: a 2020 file still gets a 2020 suggestion after its source is deleted.
+- [x] V6 `rusqlite` 0.41 for RUSTSEC-2026-0459. Accept: `cargo audit` reports no vulnerabilities.
+
+Status 2026-12-21: V1-V6 done. 132 tests pass, clippy and fmt are clean, and `cargo audit` reports no vulnerabilities. The confirmation list, a locked copy, its retry, and the unsupported-file warning were checked in the desktop window on throwaway folders. The new build's `check` is clean on the real library (175 files), and a copy of the real catalog upgraded without problems. Next: after the merge, rebuild `target\release` with the desktop app closed, then run one real backup.
+
+Nice later, not in this branch: the console shortcut puts back deleted photos that are still in iCloud without asking; leftover `.partial` files in Photo Backups are never cleaned; `chrono` is unmaintained (RUSTSEC-2026-0543, no known vulnerability).
 
 ## Improvements (2026-10-13)
 

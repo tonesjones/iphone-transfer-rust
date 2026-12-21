@@ -8,12 +8,14 @@ use crate::{
     db::{AssetRow, Db},
     hash, import,
     metadata::{self, MediaKind},
-    pairing,
+    pairing, renames,
 };
 
 #[derive(Debug, Default)]
 pub struct ReindexReport {
     pub restored_from: Option<PathBuf>,
+    /// Files renamed since import, as (old path, new path).
+    pub renamed: Vec<(String, String)>,
     pub adopted: Vec<String>,
     pub duplicates: Vec<(String, String)>,
     pub errors: Vec<String>,
@@ -28,6 +30,11 @@ pub fn reindex(library: &Path) -> anyhow::Result<ReindexReport> {
         report.restored_from = restore_snapshot(&library, &db_path)?;
     }
     let db = Db::open(&db_path)?;
+    // Without this, a renamed file looks like a duplicate of its own old name.
+    report.renamed = renames::reconcile(&library, &db)?
+        .into_iter()
+        .map(|rename| (rename.old, rename.new))
+        .collect();
 
     let recorded: HashMap<_, _> = db
         .recorded_files()?
@@ -116,6 +123,22 @@ pub fn reindex(library: &Path) -> anyhow::Result<ReindexReport> {
     }
     transaction.commit()?;
     Ok(report)
+}
+
+/// The PowerShell command that rebuilds `library`'s catalog. Uses the console program next to the
+/// running one when it's there, because photoxfer usually isn't on PATH.
+pub fn command(library: &Path) -> String {
+    let library = library.to_string_lossy();
+    let library = library.strip_prefix(r"\\?\").unwrap_or(&library);
+    let program = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("photoxfer.exe"))
+        .filter(|program| program.is_file())
+        .map_or_else(
+            || "photoxfer".into(),
+            |program| format!("& \"{}\"", program.display()),
+        );
+    format!("{program} reindex --to \"{library}\"")
 }
 
 fn relative(library: &Path, path: &Path) -> anyhow::Result<String> {

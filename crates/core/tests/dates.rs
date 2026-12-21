@@ -472,3 +472,26 @@ fn archive_follows_applied_dates() {
     assert!(!archive.join(&paths[0]).exists());
     photoxfer_core::archive::verify(&archive, &second.manifest).unwrap();
 }
+
+#[test]
+fn undated_falls_back_to_the_dates_kept_on_the_saved_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let inbox = temp.path().join("inbox");
+    let library = temp.path().join("library");
+    std::fs::create_dir(&inbox).unwrap();
+    let source = inbox.join("image.png");
+    std::fs::write(&source, common::jpeg_without_exif()).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_577_923_200);
+    let file = std::fs::File::options().write(true).open(&source).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    import_folder(&inbox, &library).unwrap();
+    std::fs::remove_file(source).unwrap();
+    let rows = dates::undated(&library).unwrap();
+    let expected = chrono::DateTime::<chrono::Local>::from(old).naive_local();
+    assert_eq!(rows[0].modified, Some(expected));
+    assert_eq!(rows[0].suggested, Some(expected));
+    // The source was created just before the import, so that date is not used.
+    #[cfg(windows)]
+    assert_eq!(rows[0].created, None);
+}

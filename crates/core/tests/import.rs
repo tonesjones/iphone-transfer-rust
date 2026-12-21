@@ -120,6 +120,7 @@ fn existing_collision_gets_suffix_and_is_untouched() {
     fs::write(inbox.join("b.jpg"), second).unwrap();
     let original = target(&src, &library);
     fs::create_dir_all(original.parent().unwrap()).unwrap();
+    drop(Db::open(&library.join("library.db")).unwrap());
     fs::write(&original, b"original different bytes").unwrap();
     let r = import_folder(&inbox, &library).unwrap();
     assert_eq!(r.copied, 2);
@@ -303,4 +304,63 @@ fn reports_paths_of_newly_saved_files() {
     let second = import_folder(&inbox, &library).unwrap();
     assert_eq!(second.saved.len(), 1);
     assert_eq!(fs::read(&second.saved[0]).unwrap(), b"second");
+}
+
+#[test]
+fn missing_catalog_is_refused_until_reindex_and_makes_no_second_copies() {
+    let (_temp, inbox, library) = setup();
+    fs::write(inbox.join("a.jpg"), common::jpeg_with_date()).unwrap();
+    import_folder(&inbox, &library).unwrap();
+    let db_path = library.join("library.db");
+    fs::remove_file(&db_path).unwrap();
+    let before = files(&library);
+
+    let error = import_folder(&inbox, &library).unwrap_err().to_string();
+    assert!(error.contains("reindex --to"), "{error}");
+    let archive_dir = library.with_file_name("archive");
+    assert!(photoxfer_core::archive::archive(&library, &archive_dir).is_err());
+    assert!(photoxfer_core::forget::forget(&library, None, &[]).is_err());
+    assert_eq!(files(&library), before);
+    assert!(!db_path.exists());
+
+    photoxfer_core::reindex::reindex(&library).unwrap();
+    let report = import_folder(&inbox, &library).unwrap();
+    assert_eq!((report.copied, report.skipped), (0, 1));
+}
+
+#[test]
+fn gif_is_saved_and_other_types_are_listed() {
+    let (_temp, inbox, library) = setup();
+    fs::write(inbox.join("funny.GIF"), b"GIF89a").unwrap();
+    fs::write(inbox.join("notes.txt"), b"text").unwrap();
+    fs::write(inbox.join("Desktop.ini"), b"system").unwrap();
+    let report = import_folder(&inbox, &library).unwrap();
+    assert_eq!((report.copied, report.failed, report.ignored), (1, 0, 2));
+    let listed = |paths: &[PathBuf]| {
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].file_name().unwrap(), "notes.txt");
+    };
+    listed(&report.unsupported);
+    let checked = photoxfer_core::check::check(&inbox, &library).unwrap();
+    assert!(checked.is_clean());
+    listed(&checked.unsupported);
+}
+
+#[test]
+fn copies_keep_the_source_dates() {
+    let (_temp, inbox, library) = setup();
+    let src = inbox.join("a.jpg");
+    fs::write(&src, common::jpeg_with_date()).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_577_923_200);
+    let file = fs::File::options().write(true).open(&src).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    import_folder(&inbox, &library).unwrap();
+    let saved = fs::metadata(target(&src, &library)).unwrap();
+    assert_eq!(saved.modified().unwrap(), old);
+    #[cfg(windows)]
+    assert_eq!(
+        saved.created().unwrap(),
+        fs::metadata(&src).unwrap().created().unwrap()
+    );
 }

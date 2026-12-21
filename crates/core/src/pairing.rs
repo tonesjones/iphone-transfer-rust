@@ -49,13 +49,15 @@ pub fn group_files(files: &[PathBuf]) -> Vec<Group> {
     let mut output = Vec::new();
     for (k, photo_files) in &photos {
         // When extensions collide, iOS's HEIC is the Live Photo original; JPG remains standalone.
-        let preferred = photo_files
-            .iter()
-            .position(|p| {
+        let with_extension = |wanted: &str| {
+            photo_files.iter().position(|p| {
                 p.extension()
-                    .map(|e| e.to_string_lossy().eq_ignore_ascii_case("heic"))
-                    .unwrap_or(false)
+                    .is_some_and(|e| e.eq_ignore_ascii_case(wanted))
             })
+        };
+        let preferred = ["heic", "jpg", "jpeg"]
+            .into_iter()
+            .find_map(with_extension)
             .unwrap_or(0);
         for (i, photo) in photo_files.iter().enumerate() {
             let attached = i == preferred;

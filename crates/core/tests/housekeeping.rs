@@ -196,6 +196,7 @@ fn successful_import_retains_new_snapshot_and_cleans_partial() {
     fs::create_dir(&inbox).unwrap();
     fs::write(inbox.join("a.jpg"), common::jpeg_with_date()).unwrap();
     let old = snapshots(&backups, 11);
+    drop(Db::open(&library.join("library.db")).unwrap());
     let partial = library.join(".leftover.1.2.partial");
     write(&partial);
     let report = import_folder(&inbox, &library).unwrap();

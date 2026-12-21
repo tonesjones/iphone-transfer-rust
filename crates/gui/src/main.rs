@@ -70,6 +70,8 @@ struct App {
     shown_progress: f32,
     /// Files the last backup saved to the library.
     saved: Vec<PathBuf>,
+    /// Source files the last backup left out because the app doesn't save their type.
+    unsupported: Vec<PathBuf>,
     /// Files gone from the saved library, waiting for you to forget them or put them back.
     deleted: Vec<Deleted>,
     forgot: Option<ForgetReport>,
@@ -97,6 +99,7 @@ impl App {
             progress: 0.0,
             shown_progress: 0.0,
             saved: Vec::new(),
+            unsupported: Vec::new(),
             deleted: Vec::new(),
             forgot: None,
             restore_receiver: None,
@@ -123,6 +126,7 @@ impl App {
         self.progress = 0.0;
         self.shown_progress = 0.0;
         self.saved.clear();
+        self.unsupported.clear();
         self.deleted.clear();
         self.forgot = None;
         self.running = true;
@@ -155,6 +159,7 @@ impl App {
                 Ok(Event::Started(index)) => self.steps[index] = Status::Working,
                 Ok(Event::Progress(done)) => self.progress = done,
                 Ok(Event::Saved(paths)) => self.saved = paths,
+                Ok(Event::Unsupported(paths)) => self.unsupported = paths,
                 Ok(Event::Completed(index, text, files)) => {
                     self.steps[index] = Status::Done(text, files)
                 }
@@ -483,6 +488,13 @@ impl App {
         }
     }
 
+    /// Photo Backups copies of files you chose to forget are the only thing a backup deletes.
+    fn removed_copies(&self) -> bool {
+        self.forgot
+            .as_ref()
+            .is_some_and(|report| !report.archive_removed.is_empty())
+    }
+
     fn header(&self, ui: &mut egui::Ui) {
         let (title, detail, detail_color) = if self.running {
             if self.close_blocked {
@@ -507,13 +519,21 @@ impl App {
         } else if self.error.is_some() {
             (
                 "Backup needs attention",
-                "Nothing was deleted. Fix the problem below, then try again.",
+                if self.removed_copies() {
+                    "Fix the problem below, then try again."
+                } else {
+                    "Nothing was deleted. Fix the problem below, then try again."
+                },
                 MUTED,
             )
         } else if self.finished {
             (
                 "Local backup checked",
-                "Both local copies match your iCloud photos and videos.",
+                if self.unsupported.is_empty() {
+                    "Both local copies match your iCloud photos and videos."
+                } else {
+                    "Both local copies match, but some iCloud files were not backed up. See below."
+                },
                 MUTED,
             )
         } else {
@@ -529,7 +549,6 @@ impl App {
 
     /// Lists files gone from the saved library, with the choice of what to do about them.
     fn deleted_card(&mut self, ui: &mut egui::Ui) {
-        const SHOWN: usize = 8;
         let count = self.deleted.len();
         let mut choice = None;
         banner(ui, AMBER, |ui| {
@@ -550,21 +569,12 @@ impl App {
                 .color(MUTED),
             );
             ui.add_space(4.0);
-            for entry in self.deleted.iter().take(SHOWN) {
-                ui.label(
-                    RichText::new(&entry.path)
-                        .monospace()
-                        .size(12.5)
-                        .color(TEXT),
-                );
-            }
-            if count > SHOWN {
-                ui.label(
-                    RichText::new(format!("…and {} more", count - SHOWN))
-                        .size(12.5)
-                        .color(FAINT),
-                );
-            }
+            // Every name is listed, since forgetting deletes the Photo Backups copies.
+            path_list(
+                ui,
+                "deleted files",
+                self.deleted.iter().map(|e| e.path.clone()),
+            );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let plural = if count == 1 { "file" } else { "files" };
@@ -602,8 +612,12 @@ impl App {
                         .color(ERROR),
                 );
                 ui.label(
-                    RichText::new("The backup stopped before finishing. Nothing was deleted.")
-                        .color(MUTED),
+                    RichText::new(if self.removed_copies() {
+                        "The backup stopped before finishing."
+                    } else {
+                        "The backup stopped before finishing. Nothing was deleted."
+                    })
+                    .color(MUTED),
                 );
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new(
@@ -642,6 +656,35 @@ impl App {
         {
             ui.add_space(8.0);
             banner(ui, AMBER, |ui| forgot_summary(ui, report));
+        }
+        if !self.unsupported.is_empty() {
+            ui.add_space(8.0);
+            banner(ui, AMBER, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Not backed up: {} in iCloud Photos",
+                        match self.unsupported.len() {
+                            1 => "1 file".into(),
+                            count => format!("{count} files"),
+                        }
+                    ))
+                    .font(semibold(15.5))
+                    .color(AMBER),
+                );
+                ui.label(
+                    RichText::new(
+                        "PhotoXfer doesn't save these file types. Copy them yourself before \
+                         deleting them from iCloud.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                path_list(
+                    ui,
+                    "unsupported files",
+                    self.unsupported.iter().map(|path| backup::display(path)),
+                );
+            });
         }
     }
 
@@ -757,20 +800,48 @@ impl App {
     }
 }
 
+/// Every path, in a box that scrolls once it gets long.
+fn path_list(ui: &mut egui::Ui, id: &str, paths: impl Iterator<Item = String>) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(160.0)
+        // The page scrolls too, so without this egui squeezes the box to a few rows.
+        .min_scrolled_height(160.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            for path in paths {
+                ui.label(RichText::new(path).monospace().size(12.5).color(TEXT));
+            }
+        });
+}
+
 fn forgot_summary(ui: &mut egui::Ui, report: &ForgetReport) {
-    ui.label(
-        RichText::new(format!(
-            "Forgot {} deleted files · removed {} copies from Photo Backups",
-            report.forgotten.len(),
-            report.archive_removed.len()
-        ))
-        .size(13.0)
-        .color(MUTED),
-    );
+    let removed = report.archive_removed.len();
+    let copies = if removed == 1 { "copy" } else { "copies" };
+    let summary = if report.forgotten.is_empty() {
+        format!("Removed {removed} {copies} from Photo Backups that an earlier backup couldn't")
+    } else {
+        format!(
+            "Forgot {} deleted files · removed {removed} {copies} from Photo Backups",
+            report.forgotten.len()
+        )
+    };
+    if removed > 0 || !report.forgotten.is_empty() {
+        ui.label(RichText::new(summary).size(13.0).color(MUTED));
+    }
     for path in &report.archive_kept {
         ui.label(
             RichText::new(format!(
                 "Kept in Photo Backups because it differs from the deleted file: {path}"
+            ))
+            .size(12.5)
+            .color(AMBER),
+        );
+    }
+    for (path, error) in &report.archive_failed {
+        ui.label(
+            RichText::new(format!(
+                "Couldn't remove from Photo Backups, so the next backup tries again: {path} ({error})"
             ))
             .size(12.5)
             .color(AMBER),

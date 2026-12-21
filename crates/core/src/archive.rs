@@ -68,7 +68,7 @@ pub fn archive_with_progress(
         bail!("archive and working library must be separate, non-nested folders");
     }
     let _lock = lock_library(&library)?;
-    let db = Db::open(&library.join("library.db"))?;
+    let db = Db::open_existing(&library)?;
     crate::renames::reconcile(&library, &db)?;
     drop(db);
     let report = check::check_with_progress(&library, &library, &mut |done| progress(done * 0.4))?;
