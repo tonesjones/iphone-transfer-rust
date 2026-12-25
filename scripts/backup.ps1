@@ -28,7 +28,7 @@ Write-Host "Second copy:      $(if ($Drive) { "Google Drive, $Drive" } else { $A
 
 try {
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
-        throw "PhotoXfer executable was not found: $Executable"
+        throw "PhotoKeep executable was not found: $Executable"
     }
     for ($stepIndex = 0; $stepIndex -lt $steps.Count; $stepIndex++) {
         $step = $steps[$stepIndex]

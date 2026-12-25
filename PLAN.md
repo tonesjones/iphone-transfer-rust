@@ -6,7 +6,7 @@ choice, data model, iPhone gotchas, risks) is in the
 [plan doc](https://claude.ai/code/artifact/2dec4039-e092-4cc2-905f-a121e69d9655). This file tracks
 progress against it.
 
-Last updated: 2026-12-21.
+Last updated: 2026-12-24.
 
 ## Decision 2026-10-10: import from iCloud, park USB
 
@@ -257,6 +257,22 @@ Backup** (PR #21).
 Next: compare the backup with the phone (see the checkpoint at the top).
 
 Nice later: remove forgotten photos from Drive, and prune old recovery sets there.
+
+## PhotoKeep redesign (2026-12-24, `claude/photokeep`)
+
+The desktop app gets a new name, PhotoKeep, a new icon, and a layout that puts the backup status first. Tony chose all three from mockups.
+
+- [x] K1 Status first. Accept: a color band answers "am I backed up?" when the app is ready, running, finished, and failed. "Your photos are backed up" appears only when Google Drive matches and no iCloud file was left out. Nothing is cut off at 980x660.
+- [x] K2 Last backup at startup. Accept: the app records a backup only after every check passes, stores the record in the library, and ignores it after the second copy moves. A failed run keeps the earlier record.
+- [x] K3 Three layers icon. Accept: the window, taskbar, and .exe show it, and sizes up to 24 pixels use simpler artwork.
+- [x] K4 New name. Accept: the window, shortcuts, messages, and README say PhotoKeep. The .exe names, the `PHOTOXFER_DRIVE` setting, the rclone remote, and the Google Drive folder don't change.
+- [x] K5 The deleted-files, unsupported-files, restore-check, and OneDrive screens still work. Accept: each one inspected in the release build on throwaway folders.
+
+Done 2026-12-24: 149 tests pass, and clippy and fmt are clean. Every screen was inspected in the release build on throwaway folders, at 980x660 and 880x600. Uploads ran through the real rclone into a local folder, not Google Drive. The light theme was inspected in a debug build, because Windows is set to dark. **Test the cloud copy** was not run, because it needs files that OneDrive has uploaded.
+
+Next: run one real backup in PhotoKeep. It writes the first last-backup record, so the app shows "Ready when you are" until then.
+
+Nice later: record backups from the console shortcut too, and rename the app in Google's sign-in settings and `PRIVACY.md` together.
 
 ## Improvements (2026-10-13)
 
