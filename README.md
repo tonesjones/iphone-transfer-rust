@@ -1,66 +1,100 @@
-# PhotoXfer
+# PhotoKeep: iPhone photo backup for Windows
 
-PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and keeps a second copy either on Google Drive or in your local OneDrive folder. The app never deletes photos from your phone or iCloud.
+PhotoKeep copies the photos and videos in your iCloud for Windows folder to your computer, checks every saved file, and keeps a second copy on Google Drive or in OneDrive. It never changes or deletes anything on your phone or in iCloud.
 
-[Google Drive](#keep-the-second-copy-on-google-drive) is the better choice, because the app uploads the files itself and compares Google's checksums. It needs a one-time setup. Until you set it up, the app uses OneDrive, and a backup does not verify that OneDrive has uploaded the second copy.
+![The PhotoKeep window after a backup. A green band says "Your photos are backed up", above the file counts for iCloud Photos, Local Backup, and Google Drive.](docs/screenshots/finished.png)
+
+[Google Drive](#keep-the-second-copy-on-google-drive) is the better place for the second copy, because PhotoKeep uploads the files itself and compares Google's checksums. It needs a one-time setup. Until you set it up, PhotoKeep uses OneDrive, and it can't tell whether OneDrive finished uploading.
+
+PhotoKeep was called PhotoXfer. The commands, the `PHOTOXFER_DRIVE` setting, and the Google Drive folder still use the old name.
 
 ## Back up your photos
 
-If you have not built the app, follow [Set up the app](#set-up-the-app) first.
+If you haven't built the app, follow [Set up the app](#set-up-the-app) first.
 
 1. Let iCloud for Windows finish downloading the files you want to save.
-2. Open **PhotoXfer Desktop.lnk** in the repository folder.
-3. Select **Back Up Now**.
+2. Open **PhotoKeep.lnk** in the repository folder.
+3. Select **Back up now**.
 4. Keep the window open until the backup finishes.
 
-The app saves new or missing files, checks the full saved library, and updates and checks the second copy. It stops if a step fails. Open **Problem details** to read the error, and keep your phone and iCloud copies until you resolve it.
+PhotoKeep saves new or missing files, checks every file in your local backup, and then updates and checks the second copy. The band at the top fills from left to right as it works.
 
-**Your local backup and Google Drive copy passed their checks** means that the files in both places match their recorded contents. With OneDrive, the message is **Both local copies passed their checks**, and it covers only the files on this computer. Complete [the phone and cloud checks](#check-your-backups-before-deleting-photos) before deleting photos.
+![A backup in progress. The band is 57% full, and Google Drive shows "Uploading and comparing".](docs/screenshots/running.png)
 
-Expand **Your backup folders** to view the locations or open a folder. The defaults are:
+### Read the result
 
-| Folder | Location |
+The band tells you how the backup went:
+
+| Band | Message | Meaning |
+| --- | --- | --- |
+| Green | **Your photos are backed up** | Your local backup and Google Drive match your iCloud photos and videos. |
+| Green | **Both local copies match** | Your local backup and the OneDrive folder on this computer match. OneDrive might still be uploading. |
+| Brown | **Some files weren't backed up** | Your iCloud folder has file types that PhotoKeep doesn't save. The window lists them. |
+| Brown | **Confirm deleted files** | Files are gone from your local backup. See [Handle missing or damaged copies](#handle-missing-or-damaged-copies). |
+| Red | **Backup needs attention** | A step failed, and the backup stopped. |
+
+If the band is red, read the error in the window and keep your phone and iCloud copies until you fix the problem. Then select **Try again**.
+
+![A failed backup. The band is red, and the window says that the Google Drive copy didn't finish and shows the error.](docs/screenshots/failed.png)
+
+A green band doesn't mean that you can delete photos from your phone. Do [both checks](#check-your-backups-before-deleting-photos) first.
+
+To look over the files from the latest backup, select **See new files** under **Local Backup**. The link includes the number of files.
+
+### See when you last backed up
+
+When you open PhotoKeep, the band shows the date and time of the last backup that passed every check. A failed backup doesn't change it, and neither does a backup from the [console shortcut](#use-the-console-shortcut). If you move the second copy, the date returns after the next backup.
+
+![PhotoKeep at startup. A blue band says "Last backed up today" next to the "Back up now" button.](docs/screenshots/ready.png)
+
+### Find your files
+
+Select **Open** under a location to view it. These are the default locations:
+
+| Location | Default |
 | --- | --- |
-| Read from iCloud | `%USERPROFILE%\iCloudPhotos` |
-| Local Backup (your saved library) | `%USERPROFILE%\Pictures\iPhone Backup` |
+| iCloud Photos | `%USERPROFILE%\iCloudPhotos` |
+| Local Backup | `%USERPROFILE%\Pictures\iPhone Backup` |
 | Second copy | Your Google Drive folder if you set one up, or `Photo Backups` in your OneDrive folder |
 
-The app saves HEIC, HEIF, JPEG, PNG, DNG, GIF, WebP, TIFF, BMP, and AVIF images, MOV, MP4, M4V, and 3GP videos, and AAE edit files. If the iCloud folder holds any other file type, the backup still finishes, and the app lists those files under **Not backed up**. Copy them yourself before you delete them from iCloud.
+Files with a capture date go into year and month folders. Files without one go into `_unsorted`.
 
-The source count can be lower than the saved count. Removing files from iCloud does not remove their saved copies. Files with capture dates go into year and month folders. Files without known dates stay in `_unsorted`.
+The iCloud count can be lower than the Local Backup count, because removing a file from iCloud doesn't remove its saved copy.
+
+### Supported file types
+
+- **Images:** HEIC, HEIF, JPEG, PNG, DNG, GIF, WebP, TIFF, BMP, and AVIF
+- **Videos:** MOV, MP4, M4V, and 3GP
+- **Edits:** AAE
+
+If the iCloud folder has any other file type, the backup still finishes, and the window lists those files under **Not backed up**. Copy them yourself before you delete them from iCloud.
 
 ## Check your backups before deleting photos
 
-A successful local backup does not prove that every phone item was downloaded or that the cloud copy can be recovered. Complete both checks below before deleting any selected items from Apple Photos.
+A successful backup doesn't prove that iCloud downloaded every photo from your phone, or that you can recover the cloud copy. Complete both checks below before you delete anything from Apple Photos.
 
 ### Compare with your phone
 
-Compare your phone's photos and videos with the saved library. File counts can differ from item counts because Live Photos contain a still photo and a motion video. Include edited versions you want to preserve.
+Compare the photos and videos on your phone with your local backup. The counts can differ, because a Live Photo is one item on your phone and two files on your computer: a still photo and a video. Include any edited versions that you want to keep.
 
-For each Live Photo, confirm that both original components are saved. If either component is absent from the Windows folder, use an original export from Apple Photos and back up those files before deleting the phone copy.
-
-### Test the OneDrive copy automatically
-
-This test applies only when the second copy is in OneDrive. To test a sample of your cloud copy, click **Test the cloud copy** on the second-copy card, or run `photoxfer cloud-test --archive <Photo Backups folder> [--sample N]`. The test picks N files from the newest recovery file list (25 by default) and always includes the database snapshot. It makes them online-only, waits until Windows reports that their local bytes are gone, and reads them back. The read downloads each file from OneDrive. The test then compares size and contents, and restores each file's original pin state. It never deletes, moves, or writes file contents.
-
-The test fails and names any file that does not go online-only before the timeout (it has not uploaded yet) and any file whose contents changed. The folder must be inside OneDrive. The test does not run while a backup or a downloaded-folder check is running. A sample cannot prove that every file is recoverable, so also run the full download check below.
+For each Live Photo, confirm that both files are saved. If either file is missing from the iCloud folder, export the original from Apple Photos and back it up before you delete the phone copy.
 
 ### Verify a fresh cloud download
 
 If the second copy is on Google Drive, follow [Restore from Google Drive](#restore-from-google-drive). The steps below are for OneDrive.
 
-The second copy contains media files, database snapshots in `catalog-backups`, and matching recovery file lists in `manifests`. Each `.tsv` recovery file list records the contents expected in that backup batch.
+The second copy holds your media files, database snapshots in `catalog-backups`, and recovery file lists in `manifests`. Each `.tsv` recovery file list records the contents of every file in that backup.
 
 1. Wait for OneDrive to report that the upload is complete.
-2. Open the archive on the OneDrive website.
-3. Download the latest recovery file list, every media file it lists, and its database snapshot into a separate folder outside OneDrive. The app shows the name of the latest list under **Test a fresh cloud download**.
-4. Keep the downloaded files at the same paths relative to that folder.
-5. In the app, select **Check a downloaded folder…**.
-6. In the folder picker, open your download folder and select **Select Folder**. Don't select a subfolder first, or the app checks that subfolder instead.
+2. Open the `Photo Backups` folder on the OneDrive website.
+3. Download the latest recovery file list, every media file it lists, and its database snapshot into a new folder outside OneDrive. PhotoKeep shows the name of the latest list under **Test a fresh cloud download**.
+4. Keep the downloaded files at the same relative paths.
+5. In PhotoKeep, select **Check a downloaded folder…**.
+6. Open your download folder in the folder picker, and then select **Select Folder**. Don't select a subfolder first, or PhotoKeep checks that subfolder instead.
 
-Every listed media file and the database snapshot must pass. A copy made from the local OneDrive folder does not test cloud recovery, so the app refuses folders inside OneDrive, the saved library, or the second copy. If verification fails, keep your phone and iCloud copies and resolve the reported problem.
+The check passes only if every listed media file and the database snapshot match. PhotoKeep refuses folders inside OneDrive, your local backup, or the second copy, because a copy of a local folder doesn't test cloud recovery. If the check fails, keep your phone and iCloud copies and fix the reported problem.
 
-To verify from PowerShell instead, replace the example restore folder and manifest filename with your download location and recovery file list:
+To verify from PowerShell instead, replace the example folder and file name with your own:
 
 ```powershell
 $restore = 'C:\PhotoXfer-Restore'
@@ -68,41 +102,61 @@ $manifest = Join-Path $restore 'manifests\library-TIMESTAMP.tsv'
 .\target\release\photoxfer.exe verify --from $restore --manifest $manifest
 ```
 
-The app cannot delete photos from your phone or iCloud. Do not disable the whole iCloud library or empty **Recently Deleted** as part of this workflow.
+When you delete photos, don't turn off iCloud Photos or empty **Recently Deleted** as part of the process.
+
+### Test a sample of the OneDrive copy
+
+This test works only when the second copy is in OneDrive. Select **Test the cloud copy**, or run this command:
+
+```powershell
+.\target\release\photoxfer.exe cloud-test --archive "$env:OneDrive\Photo Backups" --sample 25
+```
+
+The test picks files from the newest recovery file list, 25 unless you change `--sample`, and always includes the database snapshot. For each file, it does the following:
+
+1. Makes the file online-only, and waits until Windows reports that the local contents are gone.
+2. Reads the file, which downloads it from OneDrive.
+3. Compares the size and contents with the list.
+4. Restores the file's original pin state.
+
+The test never deletes, moves, or changes the contents of a file. It fails and names the file if the contents changed, or if the file doesn't become online-only in time because OneDrive hasn't uploaded it yet. The folder must be inside OneDrive, and the test can't run during a backup or a downloaded-folder check.
+
+A sample can't prove that every file is recoverable, so verify a fresh download too.
 
 ## Set up the app
 
-Use Windows with Rust, Cargo, and the Windows build tools installed. Configure iCloud for Windows and OneDrive before your first backup.
+You need Windows with Rust, Cargo, and the Windows build tools. Set up iCloud for Windows before your first backup, and OneDrive too if it holds the second copy.
 
-Close any open PhotoXfer windows before rebuilding. In PowerShell, open the repository folder and build both programs:
+1. Close any open PhotoKeep windows. An open window blocks the build.
+2. In PowerShell, open the repository folder and build both programs:
 
-```powershell
-cargo build --release -p photoxfer-gui -p photoxfer-cli
-```
+   ```powershell
+   cargo build --release -p photoxfer-gui -p photoxfer-cli
+   ```
 
-Create the desktop shortcut:
+3. Create the shortcut:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-desktop-shortcut.ps1
-```
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-desktop-shortcut.ps1
+   ```
 
-The installer creates **PhotoXfer Desktop.lnk** in the repository folder. You can copy that shortcut to your desktop. It points to the compiled program in this repository, so recreate it if you move the repository.
+The script creates **PhotoKeep.lnk** in the repository folder. You can copy it to your desktop. It opens the program in this repository, so create it again if you move the repository.
 
-The window uses Segoe UI fonts from Windows and falls back to bundled fonts if they are unavailable.
+PhotoKeep follows the Windows light or dark setting.
 
 ### Use different folders
 
-Launch the desktop program with explicit paths:
+To use other folders for one session, start the program with their paths:
 
 ```powershell
 .\target\release\photoxfer-desktop.exe --from 'C:\Photo Inbox' --to 'C:\Saved Photos' --archive 'D:\Photo Backups'
 ```
 
-These options apply to that launch. The saved library and second-copy folder must be separate, and neither can be inside the other.
+The `--to` and `--archive` folders must be separate, and neither can be inside the other.
 
 ## Keep the second copy on Google Drive
 
-PhotoXfer can upload your saved library to Google Drive instead of copying it to **Photo Backups** in OneDrive. It uses [rclone](https://rclone.org/), a separate program that signs in to your Google account.
+PhotoKeep can upload your local backup to Google Drive instead of copying it to `Photo Backups` in OneDrive. It uses [rclone](https://rclone.org/), a separate program that signs in to your Google account.
 
 ### Connect your Google account
 
@@ -126,21 +180,21 @@ rclone saves the client secret and your sign-in in `%APPDATA%\rclone\rclone.conf
 
 ### Turn on the upload
 
-Set the destination, then close and reopen PhotoXfer and any PowerShell windows:
+Set the destination, and then close and reopen PhotoKeep and any PowerShell windows:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('PHOTOXFER_DRIVE', 'photoxfer:PhotoXfer', 'User')
 ```
 
-The desktop app and the console shortcut both read this setting. `photoxfer` is the rclone remote, and `PhotoXfer` is the folder on Google Drive. To use a different destination for one run, pass `--drive` to `photoxfer-desktop.exe` or `-Drive` to `scripts\backup.ps1`. To go back to OneDrive, set the variable to `$null`.
+PhotoKeep and the console shortcut both read this setting. `photoxfer` is the rclone remote, and `PhotoXfer` is the folder on Google Drive. To use a different destination for one run, pass `--drive` to `photoxfer-desktop.exe` or `-Drive` to `scripts\backup.ps1`. To go back to OneDrive, set the variable to `$null`.
 
-While this setting is on, the app doesn't read, update, or delete anything in **Photo Backups**.
+While this setting is on, PhotoKeep doesn't read, update, or delete anything in `Photo Backups`.
 
-The first upload sends the whole library, so it can take a while. Later uploads send only new files. Keep the window open until the upload finishes. If the upload fails, your saved library is still good, and the next backup sends whatever is missing.
+The first upload sends your whole local backup, so it can take a while. Later uploads send only new files. If an upload fails, your local backup is still good, and the next backup sends whatever is missing.
 
-After each upload, the app compares Google's checksums with your saved library, and it stops with an error if any file differs.
+After each upload, PhotoKeep compares Google's checksums with your local backup. It stops with an error if any file differs.
 
-The app never deletes or overwrites files on Google Drive:
+PhotoKeep never deletes or overwrites files on Google Drive, so older files stay there:
 
 - If you forget a photo, its Google Drive copy stays. Delete it on the Google Drive website.
 - If you rename or date a photo, the next backup uploads it under the new name, and the old copy stays.
@@ -148,27 +202,34 @@ The app never deletes or overwrites files on Google Drive:
 
 ### Restore from Google Drive
 
-To download the backup, copy it to a new folder:
+1. Download the backup to a new folder:
 
-```powershell
-rclone copy photoxfer:PhotoXfer C:\PhotoXfer-Restore
-```
+   ```powershell
+   rclone copy photoxfer:PhotoXfer C:\PhotoXfer-Restore
+   ```
 
-Then select **Check a downloaded folder…** in the app and choose that folder.
+2. In PhotoKeep, select **Check a downloaded folder…** and choose that folder.
 
 ## Use the console shortcut
 
-For a text summary or troubleshooting, create the console shortcut:
+For a text summary or to troubleshoot, create the console shortcut:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.ps1
 ```
 
-Open **PhotoXfer Backup.lnk**. It runs the same backup steps in order, stops on failure, and waits for Enter before closing. **Backup finished successfully** confirms both local copies, subject to the same phone and cloud checks above.
+Open **PhotoKeep Console.lnk**. It runs the same steps in the same order, stops if one fails, and waits for Enter before it closes. **Backup finished successfully** means that both copies passed their checks. You still need to do the phone and cloud checks above.
 
-To change folders when you run `scripts\backup.ps1` directly, pass `-Source`, `-Library`, or `-Archive`. To choose a Google Drive destination, pass `-Drive`. The script then ignores `-Archive`. Use `-Executable` to select a different command-line program. Use `-NoPause` for runs that must finish without waiting for Enter.
+You can also run `scripts\backup.ps1` directly with these options:
 
-## Find a photo by its original filename
+| Option | Purpose |
+| --- | --- |
+| `-Source`, `-Library`, `-Archive` | Use different folders |
+| `-Drive` | Use a different Google Drive destination. The script then ignores `-Archive`. |
+| `-Executable` | Use a different command-line program |
+| `-NoPause` | Exit without waiting for Enter |
+
+## Find a photo by its original file name
 
 From the repository folder, run:
 
@@ -176,35 +237,62 @@ From the repository folder, run:
 .\target\release\photoxfer.exe find IMG_3353 --to "$env:USERPROFILE\Pictures\iPhone Backup"
 ```
 
-The catalog retains source filenames encountered during imports. Nine files from the initial library have no recorded original names because they had left the source folder before name tracking began. Browse their date folders to find them. A matching original file can restore the missing name on a later import.
+The catalog, `library.db`, keeps the original name of each file that you back up. Nine files from the first backup have no original name, because they left the iCloud folder before PhotoKeep recorded names. Browse their date folders to find them. If you back up a matching original later, PhotoKeep adds the missing name.
 
 ## Handle missing or damaged copies
 
-If files are gone from the saved library, the desktop app lists them before it saves anything:
+If files are gone from your local backup, PhotoKeep lists them before it saves anything. Choose one of these options:
 
-- To stop backing up files you deleted on purpose, select **Forget these files**. If the second copy is in **Photo Backups**, the app also deletes their copies there. If a copy is in use and can't be deleted, the app names it, and the next backup tries again.
-- To restore files that are still in iCloud, select **Put back what's still in iCloud**.
+- **Forget** stops backing up files that you deleted on purpose. The button includes the number of files. If the second copy is in `Photo Backups`, PhotoKeep also deletes their copies there. If a copy is in use, PhotoKeep names it and tries again in the next backup.
+- **Put back what's still in iCloud** restores the files that iCloud still has.
 
-The console shortcut does not ask. It restores every missing file that is still in iCloud.
+The console shortcut doesn't ask. It restores every missing file that is still in iCloud.
 
-If a saved copy is damaged, the app preserves it and stops. Keep the damaged file separately, restore the saved copy from a verified source or archive, and run the checks again. There is no automatic repair command.
+If a saved file is damaged, PhotoKeep leaves it in place and stops. There is no automatic repair, so move the damaged file somewhere safe, restore a good copy from the second copy or another verified source, and back up again.
 
-Imports save database snapshots in the library's `.catalog-backups` folder. The second copy also keeps snapshots and recovery file lists. After a successful import, the app keeps the newest 10 library snapshots and deletes older ones. After a successful archive run, it keeps the newest 10 recovery sets and deletes older ones, removing each snapshot with its file list. It also removes leftover `.partial` temporary files from the library. This cleanup never deletes media files, and it does not run after a failed import or archive.
+### What PhotoKeep cleans up
+
+Each backup saves a database snapshot in the `.catalog-backups` folder of your local backup. The second copy also gets a snapshot and a recovery file list.
+
+After a successful save, PhotoKeep keeps the newest 10 snapshots and deletes older ones, along with leftover `.partial` files. After it updates `Photo Backups`, it keeps the newest 10 pairs of snapshots and recovery file lists there. This cleanup never deletes photos or videos, and it doesn't run after a failure.
 
 ## Date photos that have no date
 
-Photos without a capture date stay in `_unsorted`. To review them, run `photoxfer dates --to <library>`. The command writes `undated.tsv` and changes nothing else. Each row lists the original names, the source file's created and modified times, and a suggested date. Saved copies keep the source file's times, so a suggestion is still available after you delete the photo from iCloud. Copies saved before December 21, 2026 don't have those times. The suggested date is an estimate.
+1. List the photos in `_unsorted`:
 
-To accept a row, fill its `use` column: copy the suggested date to accept the estimate, or type your own date, such as `2022-03-04`. Then run `photoxfer dates --to <library> --apply undated.tsv`. Only filled rows move, to `YYYY/<Month>/YYYY-MM-DD_estimated_<id>.ext`, and the catalog records whether each date is an estimate or manual. Rows you leave blank stay undated. Bytes never change, and the next archive run moves the second copy to match.
+   ```powershell
+   .\target\release\photoxfer.exe dates --to "$env:USERPROFILE\Pictures\iPhone Backup"
+   ```
+
+   The command writes `undated.tsv` and changes nothing else. Each row has the original names, the source file's created and modified times, and a suggested date.
+
+2. Fill in the `use` column for each photo that you want to date. Copy the suggested date, or type your own, such as `2022-03-04`. Rows that you leave blank stay undated.
+3. Apply the dates:
+
+   ```powershell
+   .\target\release\photoxfer.exe dates --to "$env:USERPROFILE\Pictures\iPhone Backup" --apply undated.tsv
+   ```
+
+The dated files move to `YYYY/<Month>/YYYY-MM-DD_estimated_<id>.ext`, and the catalog records whether each date is an estimate or your own. Their contents don't change. If the second copy is in `Photo Backups`, the next backup moves those copies to match.
+
+Saved copies keep the source file's times, so you still get a suggestion after you delete a photo from iCloud. Copies saved before December 21, 2026 don't have those times.
 
 ## Rebuild the catalog
 
-If `library.db` is missing, the backup stops and shows the `reindex` command to run, because saving without the catalog would copy every photo again. If `library.db` is damaged, move it out of the library first. Then run `photoxfer reindex --to <library>`.
+If `library.db` is missing, the backup stops and shows the `reindex` command to run. Without the catalog, a backup would copy every photo again. If `library.db` is damaged, move it out of the folder first. Then run:
 
-If `library.db` is missing, the command restores the catalog from the newest snapshot in `.catalog-backups` that passes an integrity check. It then records renamed files, adds library files that the catalog does not know about, and reports duplicates without touching them. It never changes or deletes media, and a second run changes nothing.
+```powershell
+.\target\release\photoxfer.exe reindex --to "$env:USERPROFILE\Pictures\iPhone Backup"
+```
 
-## Rename files in the saved library
+The command restores the catalog from the newest snapshot that passes an integrity check. It then records renamed files, adds files that the catalog doesn't know about, and reports duplicates. It never changes or deletes photos, and a second run changes nothing.
 
-You can rename a saved photo to a name you will recognise later, such as `Sofi Crypto Receipt.png`. You can also change only the capitalization. Keep the file extension and do not edit the contents. The app matches a renamed file to its catalog entry by contents, so `check` stays clean and lists the rename. The next import or archive records the new name, so `find` can search it, and the archive moves its own copy to the new name instead of keeping two. Older recovery file lists still use the old name, so restore from the newest list.
+## Rename saved files
 
-Archive checks read every file's contents. OneDrive may download online-only files during each check. To avoid repeated downloads, select **Always keep on this device** for **Photo Backups** in OneDrive. Keeping the files locally uses computer disk space.
+You can rename a saved photo to something you'll recognize later, such as `Sofi Crypto Receipt.png`. Keep the file extension, and don't edit the contents.
+
+PhotoKeep recognizes a renamed file by its contents. The next backup records the new name, so `find` can search for it. If the second copy is in `Photo Backups`, PhotoKeep renames that copy instead of keeping two. Older recovery file lists still use the old name, so restore from the newest list.
+
+## Keep OneDrive from downloading files again
+
+Each backup reads every file in `Photo Backups`, so OneDrive downloads any that are online-only. To avoid repeated downloads, right-click `Photo Backups` in File Explorer and select **Always keep on this device**. The files then use space on your computer.

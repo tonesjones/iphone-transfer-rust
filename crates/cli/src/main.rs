@@ -345,7 +345,7 @@ fn print_unsupported(paths: &[PathBuf]) {
         return;
     }
     println!(
-        "Not backed up, because PhotoXfer doesn't save this file type: {}",
+        "Not backed up, because PhotoKeep doesn't save this file type: {}",
         paths.len()
     );
     for path in paths {

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::last_backup::{self, LastBackup};
 use anyhow::{Context, bail};
 use photoxfer_core::{
     archive, check,
@@ -22,6 +23,18 @@ impl Folders {
     /// The second-copy folder, unless Google Drive holds the second copy.
     fn local_archive(&self) -> Option<&Path> {
         self.drive.is_none().then_some(self.archive.as_path())
+    }
+
+    /// Where the second copy is, as the last-backup record names it.
+    fn second_copy(&self) -> String {
+        match &self.drive {
+            Some(destination) => destination.clone(),
+            None => self.archive.display().to_string(),
+        }
+    }
+
+    pub fn last_backup(&self) -> Option<LastBackup> {
+        last_backup::load(&self.library, &self.second_copy())
     }
 
     /// The newest recovery file list in the second copy.
@@ -267,6 +280,16 @@ fn run_with(
             ),
             checked.verified_library_files as u64,
         ));
+        // The backup already passed, so a record that can't be saved isn't a failure. The next start
+        // shows the backup before this one.
+        let remember = |second: usize| {
+            let files = [
+                saved.found,
+                checked.verified_library_files as u64,
+                second as u64,
+            ];
+            let _ = last_backup::save(&folders.library, &folders.second_copy(), files);
+        };
         report(Event::Started(2));
         if let Some(destination) = &folders.drive {
             let copy = drive::backup(&folders.library, destination, rclone, &mut |done| {
@@ -283,6 +306,7 @@ fn run_with(
                 ),
                 copy.files as u64,
             ));
+            remember(copy.files);
             return Ok(true);
         }
         let second =
@@ -297,6 +321,7 @@ fn run_with(
             ),
             second.verified as u64,
         ));
+        remember(second.verified);
         Ok(true)
     })();
     match result {
@@ -529,7 +554,9 @@ mod tests {
         );
         assert!(!f.archive.exists());
         assert!(f.recovery_manifest().is_some());
+        assert_eq!(f.last_backup().unwrap().files, [1, 1, 3]);
 
+        std::fs::write(f.source.join("IMG_1235.PNG"), b"second photo").unwrap();
         let bad = events(false);
         assert!(matches!(
             bad.last(),
@@ -539,6 +566,10 @@ mod tests {
             bad.iter()
                 .any(|event| matches!(event, Event::Completed(1, ..)))
         );
+        // Still the backup that passed, not the one that failed.
+        assert_eq!(f.last_backup().unwrap().files, [1, 1, 3]);
+        f.drive = None;
+        assert!(f.last_backup().is_none());
     }
 
     #[test]
