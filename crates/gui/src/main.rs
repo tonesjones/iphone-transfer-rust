@@ -12,7 +12,7 @@ use backup::{Deletions, Event, Folders, RestoreEvent};
 use clap::Parser;
 use eframe::egui::{self, Align2, Color32, CursorIcon, RichText, Sense, Stroke, Vec2};
 use photoxfer_core::{
-    drive::{DESTINATION_VARIABLE, DriveReport},
+    drive::DESTINATION_VARIABLE,
     forget::{Deleted, ForgetReport},
 };
 use std::{path::PathBuf, sync::mpsc};
@@ -40,6 +40,18 @@ const STEPS: [Step; 3] = [
     },
 ];
 
+/// Replaces the last step when Google Drive holds the second copy.
+const DRIVE_STEP: Step = Step {
+    hint: "Upload to Google Drive and compare every file.",
+    working: "Uploading and comparing",
+};
+
+/// What a sidebar tile opens.
+enum Place<'a> {
+    Folder(&'a std::path::Path),
+    Drive(&'a str),
+}
+
 #[derive(Parser)]
 struct Args {
     #[arg(long)]
@@ -48,8 +60,8 @@ struct Args {
     to: Option<PathBuf>,
     #[arg(long)]
     archive: Option<PathBuf>,
-    /// An rclone remote and folder for a Google Drive copy, such as photoxfer:PhotoXfer.
-    /// Defaults to the PHOTOXFER_DRIVE environment variable.
+    /// Keep the second copy on Google Drive instead of in --archive: an rclone remote and folder,
+    /// such as photoxfer:PhotoXfer. Defaults to the PHOTOXFER_DRIVE environment variable.
     #[arg(long)]
     drive: Option<String>,
 }
@@ -61,12 +73,6 @@ enum Status {
     Working,
     Done(String, u64),
     Failed,
-}
-
-enum Drive {
-    Uploading,
-    Done(DriveReport),
-    Failed(String),
 }
 
 struct App {
@@ -88,7 +94,6 @@ struct App {
     /// Files gone from the saved library, waiting for you to forget them or put them back.
     deleted: Vec<Deleted>,
     forgot: Option<ForgetReport>,
-    drive: Option<Drive>,
     recovery_manifest: Option<PathBuf>,
     restore_receiver: Option<mpsc::Receiver<RestoreEvent>>,
     restore_running: bool,
@@ -101,7 +106,7 @@ struct App {
 impl App {
     fn new(folders: Folders) -> Self {
         Self {
-            recovery_manifest: photoxfer_core::archive::latest_manifest(&folders.archive),
+            recovery_manifest: folders.recovery_manifest(),
             folders,
             steps: Default::default(),
             receiver: None,
@@ -116,13 +121,33 @@ impl App {
             unsupported: Vec::new(),
             deleted: Vec::new(),
             forgot: None,
-            drive: None,
             restore_receiver: None,
             restore_running: false,
             restore_cloud: false,
             restore_progress: 0.0,
             restore_result: None,
             restore_error: None,
+        }
+    }
+
+    /// Whether Google Drive holds the second copy, instead of Photo Backups.
+    fn on_drive(&self) -> bool {
+        self.folders.drive.is_some()
+    }
+
+    fn second_copy(&self) -> &'static str {
+        if self.on_drive() {
+            "Google Drive"
+        } else {
+            "Photo Backups"
+        }
+    }
+
+    fn step(&self, index: usize) -> &'static Step {
+        if index == 2 && self.on_drive() {
+            &DRIVE_STEP
+        } else {
+            &STEPS[index]
         }
     }
 
@@ -144,7 +169,6 @@ impl App {
         self.unsupported.clear();
         self.deleted.clear();
         self.forgot = None;
-        self.drive = None;
         self.running = true;
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
@@ -185,20 +209,10 @@ impl App {
                     self.running = false;
                 }
                 Ok(Event::Forgot(report)) => self.forgot = Some(report),
-                Ok(Event::DriveStarted) => {
-                    // The progress button starts over for the upload.
-                    self.drive = Some(Drive::Uploading);
-                    self.progress = 0.0;
-                    self.shown_progress = 0.0;
-                }
-                Ok(Event::DriveProgress(done)) => self.progress = done,
-                Ok(Event::DriveDone(report)) => self.drive = Some(Drive::Done(report)),
-                Ok(Event::DriveFailed(error)) => self.drive = Some(Drive::Failed(error)),
                 Ok(Event::Finished) => {
                     self.finished = true;
                     self.running = false;
-                    self.recovery_manifest =
-                        photoxfer_core::archive::latest_manifest(&self.folders.archive);
+                    self.recovery_manifest = self.folders.recovery_manifest();
                 }
                 Err(mpsc::TryRecvError::Empty) => break Some(receiver),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -320,12 +334,14 @@ impl App {
             },
         );
         ui.label(RichText::new(list).size(12.0).color(FAINT));
-        if ui
-            .add_enabled(
-                !self.running && !self.restore_running,
-                egui::Button::new("Test the cloud copy"),
-            )
-            .clicked()
+        // This test works through OneDrive's online-only files. Drive uploads are always compared.
+        if !self.on_drive()
+            && ui
+                .add_enabled(
+                    !self.running && !self.restore_running,
+                    egui::Button::new("Test the cloud copy"),
+                )
+                .clicked()
         {
             self.start_cloud_test();
         }
@@ -374,7 +390,18 @@ impl App {
                         .font(semibold(15.5))
                         .color(SUCCESS),
                     );
-                    ui.label(RichText::new("This proves recovery only if you downloaded this folder from the OneDrive website.").size(12.5).color(MUTED));
+                    let source = if self.on_drive() {
+                        "Google Drive"
+                    } else {
+                        "the OneDrive website"
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "This proves recovery only if you downloaded this folder from {source}."
+                        ))
+                        .size(12.5)
+                        .color(MUTED),
+                    );
                 });
             }
             Some(RestoreEvent::Failed(error)) => {
@@ -424,12 +451,30 @@ impl App {
         ui.add_space(4.0);
         let folders = self.folders.clone();
         let tiles = [
-            ("iCloud Photos", "found", &folders.source, CYAN),
-            ("Saved library", "verified", &folders.library, VIOLET),
-            ("Photo Backups", "verified", &folders.archive, AMBER),
+            (
+                "iCloud Photos",
+                "found",
+                Place::Folder(&folders.source),
+                CYAN,
+            ),
+            (
+                "Saved library",
+                "verified",
+                Place::Folder(&folders.library),
+                VIOLET,
+            ),
+            (
+                self.second_copy(),
+                "verified",
+                match &folders.drive {
+                    Some(destination) => Place::Drive(destination),
+                    None => Place::Folder(&folders.archive),
+                },
+                AMBER,
+            ),
         ];
-        for (index, (label, verb, path, color)) in tiles.into_iter().enumerate() {
-            self.folder_tile(ui, index, label, verb, path, color);
+        for (index, (label, verb, place, color)) in tiles.into_iter().enumerate() {
+            self.folder_tile(ui, index, label, verb, place, color);
             ui.add_space(4.0);
         }
         if let Some(error) = &self.folder_error {
@@ -451,10 +496,22 @@ impl App {
         index: usize,
         label: &str,
         verb: &str,
-        path: &std::path::Path,
+        place: Place,
         color: Color32,
     ) {
-        let path: PathBuf = path.components().collect();
+        let (location, hover) = match &place {
+            Place::Folder(path) => {
+                let path: PathBuf = path.components().collect();
+                (
+                    short_path(&path),
+                    format!("Open {} in File Explorer", path.display()),
+                )
+            }
+            Place::Drive(destination) => (
+                (*destination).to_owned(),
+                "Open Google Drive in your browser".into(),
+            ),
+        };
         let mut tile = egui::Frame::new()
             .fill(CARD)
             .stroke(Stroke::new(1.0, LINE))
@@ -466,7 +523,11 @@ impl App {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
-                folder_icon(ui.painter(), icon, color);
+                if matches!(place, Place::Drive(_)) {
+                    cloud_icon(ui.painter(), icon, color);
+                } else {
+                    folder_icon(ui.painter(), icon, color);
+                }
                 ui.label(RichText::new(label).font(semibold(14.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("Open ›").size(12.5).color(MUTED));
@@ -496,20 +557,25 @@ impl App {
                     ui.label(RichText::new("not checked yet").size(13.0).color(FAINT));
                 }
             });
-            ui.label(RichText::new(short_path(&path)).size(12.0).color(FAINT));
+            ui.label(RichText::new(location).size(12.0).color(FAINT));
         }
         let response = tile
             .allocate_space(ui)
             .interact(Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("Open {} in File Explorer", path.display()));
+            .on_hover_text(hover);
         if response.hovered() {
             tile.frame.fill = CARD_HOVER;
             tile.frame.stroke = Stroke::new(1.0, color.gamma_multiply(0.6));
         }
         tile.paint(ui);
         if response.clicked() {
-            self.folder_error = open_folder(&path).err();
+            self.folder_error = match place {
+                Place::Folder(path) => open_folder(&path.components().collect::<PathBuf>()),
+                // Explorer hands a web address to the default browser.
+                Place::Drive(_) => open_folder_or_file("https://drive.google.com/drive/".as_ref()),
+            }
+            .err();
         }
     }
 
@@ -527,12 +593,6 @@ impl App {
                     "Backing up…",
                     "Still running. Close the window after the backup finishes.",
                     AMBER,
-                )
-            } else if matches!(self.drive, Some(Drive::Uploading)) {
-                (
-                    "Uploading to Google Drive…",
-                    "Both local copies passed. Keep this window open until the upload finishes.",
-                    MUTED,
                 )
             } else {
                 (
@@ -559,11 +619,22 @@ impl App {
             )
         } else if self.finished {
             (
-                "Local backup checked",
-                if self.unsupported.is_empty() {
-                    "Both local copies match your iCloud photos and videos."
+                if self.on_drive() {
+                    "Backup checked"
                 } else {
-                    "Both local copies match, but some iCloud files were not backed up. See below."
+                    "Local backup checked"
+                },
+                match (self.on_drive(), self.unsupported.is_empty()) {
+                    (true, true) => {
+                        "Your saved library and Google Drive match your iCloud photos and videos."
+                    }
+                    (true, false) => {
+                        "Your saved library and Google Drive match, but some iCloud files were not backed up. See below."
+                    }
+                    (false, true) => "Both local copies match your iCloud photos and videos.",
+                    (false, false) => {
+                        "Both local copies match, but some iCloud files were not backed up. See below."
+                    }
                 },
                 MUTED,
             )
@@ -571,7 +642,7 @@ impl App {
             (
                 "Ready when you are",
                 if self.folders.drive.is_some() {
-                    "Save new photos and videos, verify both local copies, then upload to Google Drive."
+                    "Save new photos and videos, verify them, then upload to Google Drive."
                 } else {
                     "Save new photos and videos, then verify both local copies."
                 },
@@ -596,16 +667,17 @@ impl App {
                 .color(AMBER),
             );
             ui.label(
-                RichText::new(
+                RichText::new(if self.on_drive() {
+                    "If you deleted them on purpose, forget them: backups stop bringing them back. \
+                     Their copies on Google Drive stay until you delete them there. Your phone and \
+                     iCloud files are not touched."
+                } else {
                     "If you deleted them on purpose, forget them: backups stop bringing them back, \
                      and their copies in Photo Backups are removed too. Your phone and iCloud \
-                     files are not touched.",
-                )
+                     files are not touched."
+                })
                 .color(MUTED),
             );
-            if self.folders.drive.is_some() {
-                ui.label(RichText::new("Copies already on Google Drive stay there.").color(MUTED));
-            }
             ui.add_space(4.0);
             // Every name is listed, since forgetting deletes the Photo Backups copies.
             path_list(
@@ -676,9 +748,13 @@ impl App {
         } else if self.finished {
             banner(ui, SUCCESS, |ui| {
                 ui.label(
-                    RichText::new("Both local copies passed their checks")
-                        .font(semibold(15.5))
-                        .color(SUCCESS),
+                    RichText::new(if self.on_drive() {
+                        "Your saved library and Google Drive copy passed their checks"
+                    } else {
+                        "Both local copies passed their checks"
+                    })
+                    .font(semibold(15.5))
+                    .color(SUCCESS),
                 );
                 ui.label(
                     RichText::new("Before deleting anything, finish the two checks below.")
@@ -688,10 +764,6 @@ impl App {
                     forgot_summary(ui, report);
                 }
             });
-            if let Some(drive) = &self.drive {
-                ui.add_space(8.0);
-                drive_summary(ui, drive);
-            }
         }
         if self.error.is_some()
             && let Some(report) = &self.forgot
@@ -794,7 +866,11 @@ impl App {
             ),
             (
                 "Test a fresh cloud download",
-                "Once OneDrive uploads, test a fresh download automatically or check a folder you downloaded.",
+                if self.on_drive() {
+                    "Download the backup folder from Google Drive, then check the folder you downloaded."
+                } else {
+                    "Once OneDrive uploads, test a fresh download automatically or check a folder you downloaded."
+                },
             ),
         ];
         ui.columns(2, |columns| {
@@ -835,9 +911,13 @@ impl App {
         });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Local checks can't confirm that OneDrive finished uploading.")
-                .size(12.0)
-                .color(FAINT),
+            RichText::new(if self.on_drive() {
+                "Each backup compares Google's checksums with your library. A full download is the strongest test."
+            } else {
+                "Local checks can't confirm that OneDrive finished uploading."
+            })
+            .size(12.0)
+            .color(FAINT),
         );
     }
 }
@@ -857,53 +937,12 @@ fn path_list(ui: &mut egui::Ui, id: &str, paths: impl Iterator<Item = String>) {
         });
 }
 
-fn drive_summary(ui: &mut egui::Ui, drive: &Drive) {
-    match drive {
-        Drive::Uploading => {}
-        Drive::Done(report) => banner(ui, SUCCESS, |ui| {
-            ui.label(
-                RichText::new("Google Drive copy matches this computer")
-                    .font(semibold(15.5))
-                    .color(SUCCESS),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "{} files checked · {} newly uploaded",
-                    report.files, report.uploaded
-                ))
-                .color(MUTED),
-            );
-        }),
-        Drive::Failed(error) => banner(ui, AMBER, |ui| {
-            ui.label(
-                RichText::new("The Google Drive copy didn't finish")
-                    .font(semibold(15.5))
-                    .color(AMBER),
-            );
-            ui.label(
-                RichText::new(
-                    "Both local copies are fine. The next backup tries the upload again.",
-                )
-                .color(MUTED),
-            );
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("drive error")
-                .max_height(110.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(error).monospace().color(MUTED))
-                            .selectable(true),
-                    );
-                });
-        }),
-    }
-}
-
 fn forgot_summary(ui: &mut egui::Ui, report: &ForgetReport) {
     let removed = report.archive_removed.len();
     let copies = if removed == 1 { "copy" } else { "copies" };
-    let summary = if report.forgotten.is_empty() {
+    let summary = if removed == 0 {
+        format!("Forgot {} deleted files", report.forgotten.len())
+    } else if report.forgotten.is_empty() {
         format!("Removed {removed} {copies} from Photo Backups that an earlier backup couldn't")
     } else {
         format!(

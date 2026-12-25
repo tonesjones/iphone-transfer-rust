@@ -1,9 +1,9 @@
-//! The animated backup scene: iCloud, the saved library, and Photo Backups as three nodes.
+//! The animated backup scene: iCloud, the saved library, and the second copy as three nodes.
 //! Photos fly along the path of whichever step is copying, and the button below doubles as a
 //! progress bar.
 
 use crate::theme::*;
-use crate::{App, STEPS, Status};
+use crate::{App, Status};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, emath, epaint,
 };
@@ -12,7 +12,6 @@ use std::f32::consts::PI;
 const STAGE_HEIGHT: f32 = 300.0;
 const PLATE: f32 = 42.0;
 const FLYERS: usize = 4;
-const NODE_NAMES: [&str; 3] = ["iCloud Photos", "Saved library", "Photo Backups"];
 const NODE_COLORS: [Color32; 3] = [CYAN, VIOLET, AMBER];
 
 /// Points on the arc between two nodes. Photos and the dotted path share it.
@@ -45,7 +44,7 @@ impl App {
         ];
         let working = self.steps.iter().position(|s| matches!(s, Status::Working));
 
-        // Step 0 copies iCloud -> library and step 2 copies library -> Photo Backups.
+        // Step 0 copies iCloud -> library and step 2 copies library -> second copy.
         let mut arrival = 0.0_f32;
         for (path, step) in [(0, 0), (1, 2)] {
             let (from, to) = (nodes[path], nodes[path + 1]);
@@ -94,6 +93,7 @@ impl App {
                 &painter,
                 center,
                 index,
+                index == 0 || (index == 2 && self.on_drive()),
                 status,
                 active || receiving,
                 bump,
@@ -110,15 +110,15 @@ impl App {
         painter.text(
             Pos2::new(center.x, top),
             Align2::CENTER_TOP,
-            NODE_NAMES[index],
+            ["iCloud Photos", "Saved library", self.second_copy()][index],
             semibold(14.5),
             TEXT,
         );
         let (detail, color) = match &self.steps[index] {
             Status::Done(text, _) => (text.clone(), MUTED),
             Status::Failed => ("Stopped here. See the details below.".into(), ERROR),
-            Status::Working => (format!("{}…", STEPS[index].working), CYAN),
-            Status::Waiting => (STEPS[index].hint.into(), FAINT),
+            Status::Working => (format!("{}…", self.step(index).working), CYAN),
+            Status::Waiting => (self.step(index).hint.into(), FAINT),
         };
         let mut job =
             egui::text::LayoutJob::simple(detail, egui::FontId::proportional(12.5), color, wrap);
@@ -220,10 +220,12 @@ impl App {
 }
 
 /// A node's round plate, its icon, and a status badge.
+#[allow(clippy::too_many_arguments)]
 fn plate(
     painter: &egui::Painter,
     center: Pos2,
     index: usize,
+    cloud: bool,
     status: &Status,
     lit: bool,
     bump: f32,
@@ -240,7 +242,7 @@ fn plate(
 
     let icon = Rect::from_center_size(center, Vec2::new(40.0, 32.0) * (1.0 + 0.08 * bump));
     match index {
-        0 => cloud_icon(painter, icon, color),
+        _ if cloud => cloud_icon(painter, icon, color),
         1 => folder_icon(painter, icon, color),
         _ => {
             folder_icon(

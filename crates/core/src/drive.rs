@@ -1,7 +1,8 @@
-//! Uploads the archive's newest recovery set to Google Drive through rclone.
+//! Backs up the library to Google Drive through rclone.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
+    fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -9,9 +10,14 @@ use std::{
 
 use anyhow::{Context, bail};
 
-use crate::archive;
+use crate::{
+    archive, hash,
+    housekeeping::{KEEP, prune_recovery_sets},
+    import::lock_library,
+};
 
-/// Names the rclone destination, such as `photoxfer:PhotoXfer`. Unset means no Drive copy.
+/// Names the rclone destination, such as `photoxfer:PhotoXfer`. When it is set, Drive takes the
+/// place of the second copy in Photo Backups.
 pub const DESTINATION_VARIABLE: &str = "PHOTOXFER_DRIVE";
 
 #[derive(Debug)]
@@ -34,98 +40,152 @@ pub trait Rclone {
     ) -> anyhow::Result<bool>;
 }
 
-/// Upload the files in the newest manifest, then compare Drive's checksums with the local copies.
-/// Never deletes or overwrites anything on Drive.
-pub fn upload(
-    archive: &Path,
+/// Where the library keeps the recovery sets it uploads. Library scans skip dot folders.
+pub fn recovery_sets(library: &Path) -> PathBuf {
+    library.join(".google-drive")
+}
+
+/// Check the library, upload its files with a new recovery set, and compare Drive's checksums
+/// with the local files. Never deletes or overwrites anything on Drive.
+pub fn backup(
+    library: &Path,
     destination: &str,
     rclone: &dyn Rclone,
     progress: &mut dyn FnMut(f32),
 ) -> anyhow::Result<DriveReport> {
     check_destination(destination)?;
-    let manifest = archive::latest_manifest(archive)
-        .context("No recovery file list found. Run a backup first.")?;
-    // Uploading a damaged local file would give Drive a matching checksum for the damage.
-    archive::verify_with_progress(archive, &manifest, &mut |done| progress(done * 0.1))
-        .context("The second copy on this computer failed its check, so nothing was uploaded")?;
-    let name = manifest
-        .file_name()
-        .and_then(OsStr::to_str)
-        .context("recovery file list has an unreadable name")?
-        .to_owned();
-    let mut list = String::new();
-    let mut expected = 1;
-    for line in archive::manifest_lines(&manifest)? {
-        let relative = line
-            .splitn(3, '\t')
-            .nth(2)
-            .context("invalid manifest record")?;
-        list.push_str(relative);
-        list.push('\n');
-        expected += 1;
+    let shown = std::path::absolute(library)?;
+    let library = fs::canonicalize(library)?;
+    let _lock = lock_library(&library)?;
+    let (db, records) = archive::checked_records(&library, &mut |done| progress(done * 0.15))?;
+    let mut manifest = String::from(archive::MANIFEST_HEADER);
+    let mut media = Vec::new();
+    for (hash, relative) in &records {
+        let size = fs::metadata(library.join(archive::relative_path(relative)?))?.len();
+        manifest.push_str(&format!("{hash}\t{size}\t{relative}\n"));
+        media.push(relative.clone());
     }
-    list.push_str(&format!("manifests/{name}\n"));
 
-    let archive = std::path::absolute(archive)?;
-    let command = |verb: &str, options: &[&str]| -> Vec<OsString> {
-        let mut args = vec![verb.into(), archive.clone().into(), destination.into()];
-        args.extend(["--files-from-raw", "-", "--ask-password=false"].map(OsString::from));
-        args.extend(options.iter().map(OsString::from));
-        args
+    let remote = Remote {
+        rclone,
+        destination,
     };
+    // Media goes first, so a recovery file list on Drive never names a photo that isn't there.
+    let mut uploaded = remote.copy(&shown, &media, &mut |done| progress(0.15 + 0.65 * done))?;
+    progress(0.8);
+    remote.check(&shown, &media)?;
+    // Drive matching a file that another program changed during the upload would prove nothing.
+    for (index, (expected, relative)) in records.iter().enumerate() {
+        progress(0.85 + 0.1 * index as f32 / records.len() as f32);
+        if hash::hash_file(&library.join(relative))? != *expected {
+            bail!("library file changed during the upload: {relative}");
+        }
+    }
 
-    let mut uploaded = 0;
-    let mut problems = Vec::new();
-    let options = [
-        "--immutable",
-        "--checksum",
-        "-v",
-        "--stats=1s",
-        "--stats-one-line",
+    let sets = recovery_sets(&library);
+    let (snapshot, manifest) = archive::write_recovery_set(&db, &sets, manifest, records.len())?;
+    let name = |path: &Path| path.file_name().unwrap_or_default().display().to_string();
+    let set = [
+        format!("catalog-backups/{}", name(&snapshot)),
+        format!("manifests/{}", name(&manifest)),
     ];
-    let mut shown = 0.1_f32;
-    let copied = rclone.run(&command("copy", &options), &list, &mut |line| {
-        if line.ends_with(": Copied (new)") {
-            uploaded += 1;
-        } else if let Some(done) = percent(line) {
-            // rclone's total grows while it is still listing files, so its percentage can drop.
-            shown = shown.max(0.1 + 0.8 * done);
-            progress(shown);
-        }
-        problems.extend(problem(line));
-    })?;
-    if !copied {
-        bail!("Google Drive upload failed.\n{}", details(&problems));
-    }
-    progress(0.9);
-
-    let mut matching = 0;
-    let mut unchecked = false;
-    problems.clear();
-    let options = ["--one-way"];
-    let same = rclone.run(&command("check", &options), &list, &mut |line| {
-        if let Some(count) = count_before(line, " matching files") {
-            matching = count;
-        }
-        unchecked |= line.contains("hashes could not be checked");
-        problems.extend(problem(line));
-    })?;
-    if !same {
-        bail!(
-            "Google Drive doesn't match this computer.\n{}",
-            details(&problems)
-        );
-    }
-    // rclone also succeeds when it skipped a listed file or had no checksum to compare.
-    if unchecked || matching != expected {
-        bail!("Google Drive confirmed only {matching} of {expected} files.");
-    }
+    uploaded += remote.copy(&recovery_sets(&shown), &set, &mut |_| {})?;
+    remote.check(&recovery_sets(&shown), &set)?;
+    prune_recovery_sets(&sets, KEEP, &snapshot)?;
     progress(1.0);
     Ok(DriveReport {
-        files: matching,
+        files: media.len() + set.len(),
         uploaded,
-        manifest: name,
+        manifest: name(&manifest),
     })
+}
+
+struct Remote<'a> {
+    rclone: &'a dyn Rclone,
+    destination: &'a str,
+}
+
+impl Remote<'_> {
+    fn run(
+        &self,
+        verb: &str,
+        source: &Path,
+        files: &[String],
+        options: &[&str],
+        line: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<bool> {
+        let mut args: Vec<OsString> = vec![verb.into(), source.into(), self.destination.into()];
+        args.extend(["--files-from-raw", "-", "--ask-password=false"].map(OsString::from));
+        args.extend(options.iter().map(OsString::from));
+        self.rclone.run(&args, &(files.join("\n") + "\n"), line)
+    }
+
+    /// Upload the listed files and return how many were new.
+    fn copy(
+        &self,
+        source: &Path,
+        files: &[String],
+        progress: &mut dyn FnMut(f32),
+    ) -> anyhow::Result<usize> {
+        if files.is_empty() {
+            return Ok(0);
+        }
+        let options = [
+            "--immutable",
+            "--checksum",
+            "-v",
+            "--stats=1s",
+            "--stats-one-line",
+        ];
+        let mut uploaded = 0;
+        let mut problems = Vec::new();
+        let mut shown = 0.0_f32;
+        let copied = self.run("copy", source, files, &options, &mut |line| {
+            if line.ends_with(": Copied (new)") {
+                uploaded += 1;
+            } else if let Some(done) = percent(line) {
+                // rclone's total grows while it lists files, so its percentage can drop.
+                shown = shown.max(done);
+                progress(shown);
+            }
+            problems.extend(problem(line));
+        })?;
+        if !copied {
+            bail!("Google Drive upload failed.\n{}", details(&problems));
+        }
+        Ok(uploaded)
+    }
+
+    /// Compare Drive's checksums with the listed local files.
+    fn check(&self, source: &Path, files: &[String]) -> anyhow::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut matching = 0;
+        let mut unchecked = false;
+        let mut problems = Vec::new();
+        let same = self.run("check", source, files, &["--one-way"], &mut |line| {
+            if let Some(count) = count_before(line, " matching files") {
+                matching = count;
+            }
+            unchecked |= line.contains("hashes could not be checked");
+            problems.extend(problem(line));
+        })?;
+        if !same {
+            bail!(
+                "Google Drive doesn't match this computer.\n{}",
+                details(&problems)
+            );
+        }
+        // rclone also succeeds when it skipped a listed file or had no checksum to compare.
+        if unchecked || matching != files.len() {
+            bail!(
+                "Google Drive confirmed only {matching} of {} files.",
+                files.len()
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Without a remote name, rclone would copy to a local folder and report success.

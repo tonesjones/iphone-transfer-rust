@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use photoxfer_core::{
     archive, check,
-    drive::{self, DriveReport, InstalledRclone, Rclone},
+    drive::{self, InstalledRclone, Rclone},
     forget::{self, Deleted, ForgetReport},
     import,
 };
@@ -13,8 +13,24 @@ pub struct Folders {
     pub source: PathBuf,
     pub library: PathBuf,
     pub archive: PathBuf,
-    /// An rclone destination, such as `photoxfer:PhotoXfer`. None means no Google Drive copy.
+    /// An rclone destination, such as `photoxfer:PhotoXfer`. When set, Google Drive holds the
+    /// second copy and `archive` isn't used.
     pub drive: Option<String>,
+}
+
+impl Folders {
+    /// The second-copy folder, unless Google Drive holds the second copy.
+    fn local_archive(&self) -> Option<&Path> {
+        self.drive.is_none().then_some(self.archive.as_path())
+    }
+
+    /// The newest recovery file list in the second copy.
+    pub fn recovery_manifest(&self) -> Option<PathBuf> {
+        match self.local_archive() {
+            Some(archive) => archive::latest_manifest(archive),
+            None => archive::latest_manifest(&drive::recovery_sets(&self.library)),
+        }
+    }
 }
 
 pub enum Event {
@@ -31,13 +47,6 @@ pub enum Event {
     /// Files gone from the saved library. The backup stopped before saving, so you can confirm.
     Deleted(Vec<Deleted>),
     Forgot(ForgetReport),
-    /// Both local copies passed, and the upload to Google Drive began.
-    DriveStarted,
-    /// Fraction of the upload done, from 0.0 to 1.0.
-    DriveProgress(f32),
-    DriveDone(DriveReport),
-    /// The upload failed. Both local copies are still good, so [`Event::Finished`] follows.
-    DriveFailed(String),
     Finished,
 }
 
@@ -153,7 +162,7 @@ fn overall(step: usize, done: f32) -> Event {
 pub enum Deletions {
     /// Stop with [`Event::Deleted`] before the import can put any of them back.
     Ask,
-    /// Forget these first, in the catalog and in Photo Backups.
+    /// Forget these first, in the catalog and in Photo Backups if it holds the second copy.
     Forget(Vec<Deleted>),
     /// Back up as usual: the import restores those still in the source folder.
     PutBack,
@@ -173,7 +182,7 @@ fn run_with(
         match deletions {
             Deletions::Forget(confirmed) => report(Event::Forgot(forget::forget(
                 &folders.library,
-                Some(&folders.archive),
+                folders.local_archive(),
                 &confirmed,
             )?)),
             Deletions::Ask if folders.library.join("library.db").is_file() => {
@@ -183,8 +192,10 @@ fn run_with(
                     return Ok(false);
                 }
                 // Archive copies you already agreed to remove, left by an interrupted run.
-                if !forget::pending(&folders.library)?.is_empty() {
-                    let retried = forget::forget(&folders.library, Some(&folders.archive), &[])?;
+                if let Some(archive) = folders.local_archive()
+                    && !forget::pending(&folders.library)?.is_empty()
+                {
+                    let retried = forget::forget(&folders.library, Some(archive), &[])?;
                     if !retried.is_empty() {
                         report(Event::Forgot(retried));
                     }
@@ -257,6 +268,23 @@ fn run_with(
             checked.verified_library_files as u64,
         ));
         report(Event::Started(2));
+        if let Some(destination) = &folders.drive {
+            let copy = drive::backup(&folders.library, destination, rclone, &mut |done| {
+                report(overall(2, done))
+            })
+            .context(
+                "Your saved library passed its check, but the Google Drive copy didn't finish",
+            )?;
+            report(Event::Completed(
+                2,
+                format!(
+                    "{} files match your library · {} newly uploaded",
+                    copy.files, copy.uploaded
+                ),
+                copy.files as u64,
+            ));
+            return Ok(true);
+        }
         let second =
             archive::archive_with_progress(&folders.library, &folders.archive, &mut |done| {
                 report(overall(2, done))
@@ -269,16 +297,6 @@ fn run_with(
             ),
             second.verified as u64,
         ));
-        if let Some(destination) = &folders.drive {
-            report(Event::DriveStarted);
-            let uploaded = drive::upload(&folders.archive, destination, rclone, &mut |done| {
-                report(Event::DriveProgress(done))
-            });
-            report(match uploaded {
-                Ok(uploaded) => Event::DriveDone(uploaded),
-                Err(error) => Event::DriveFailed(format!("{error:#}")),
-            });
-        }
         Ok(true)
     })();
     match result {
@@ -488,43 +506,66 @@ mod tests {
     }
 
     #[test]
-    fn drive_upload_follows_the_local_copies_and_never_fails_the_backup() {
+    fn google_drive_replaces_photo_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut f = folders(temp.path());
+        f.drive = Some("photoxfer:PhotoXfer".into());
+        std::fs::create_dir(&f.source).unwrap();
+        std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
+        let events = |works| {
+            let mut events = Vec::new();
+            run_with(&f, Deletions::Ask, &FakeRclone(works), |event| {
+                events.push(event)
+            });
+            events
+        };
+
+        let good = events(true);
+        assert!(matches!(good.last(), Some(Event::Finished)));
+        // The photo, the catalog snapshot, and the recovery file list.
+        assert!(
+            good.iter()
+                .any(|event| matches!(event, Event::Completed(2, _, 3)))
+        );
+        assert!(!f.archive.exists());
+        assert!(f.recovery_manifest().is_some());
+
+        let bad = events(false);
+        assert!(matches!(
+            bad.last(),
+            Some(Event::Failed(e)) if e.contains("saved library passed") && e.contains("no connection")
+        ));
+        assert!(
+            bad.iter()
+                .any(|event| matches!(event, Event::Completed(1, ..)))
+        );
+    }
+
+    #[test]
+    fn forgetting_with_google_drive_leaves_photo_backups_alone() {
         let temp = tempfile::tempdir().unwrap();
         let mut f = folders(temp.path());
         std::fs::create_dir(&f.source).unwrap();
         std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
-        let events = |f: &Folders, works| {
-            let mut events = Vec::new();
-            run_with(f, Deletions::Ask, &FakeRclone(works), |event| {
-                events.push(event)
-            });
-            assert!(matches!(events.last(), Some(Event::Finished)));
-            assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))));
-            events
-        };
-        let started = |events: &[Event]| {
-            events
-                .iter()
-                .position(|event| matches!(event, Event::DriveStarted))
-        };
-        assert_eq!(started(&events(&f, true)), None);
-
+        run(&f, Deletions::Ask, |_| {});
+        let db = photoxfer_core::db::Db::open_read_only(&f.library.join("library.db")).unwrap();
+        let (hash, path) = db.recorded_files().unwrap().remove(0);
+        drop(db);
+        std::fs::remove_file(f.library.join(&path)).unwrap();
         f.drive = Some("photoxfer:PhotoXfer".into());
-        let good = events(&f, true);
-        let archived = good
-            .iter()
-            .position(|event| matches!(event, Event::Completed(2, ..)));
-        assert!(archived.unwrap() < started(&good).unwrap());
-        assert!(
-            good.iter()
-                .any(|event| matches!(event, Event::DriveDone(r) if r.files == 3))
+        let confirmed = vec![Deleted {
+            hash,
+            path: path.clone(),
+        }];
+        let mut events = Vec::new();
+        run_with(
+            &f,
+            Deletions::Forget(confirmed),
+            &FakeRclone(true),
+            |event| events.push(event),
         );
-
-        let bad = events(&f, false);
-        assert!(
-            bad.iter()
-                .any(|event| matches!(event, Event::DriveFailed(e) if e.contains("no connection")))
-        );
+        assert!(matches!(events.last(), Some(Event::Finished)));
+        assert!(f.archive.join(&path).is_file());
     }
 
     #[test]

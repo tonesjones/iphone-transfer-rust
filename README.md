@@ -1,6 +1,8 @@
 # PhotoXfer
 
-PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and creates a second copy in your local OneDrive folder. The app never deletes photos from your phone or iCloud. A backup does not verify that OneDrive has uploaded the second copy. You can also [add a Google Drive copy](#add-a-google-drive-copy), which the app uploads and checks itself.
+PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and keeps a second copy either on Google Drive or in your local OneDrive folder. The app never deletes photos from your phone or iCloud.
+
+[Google Drive](#keep-the-second-copy-on-google-drive) is the better choice, because the app uploads the files itself and compares Google's checksums. It needs a one-time setup. Until you set it up, the app uses OneDrive, and a backup does not verify that OneDrive has uploaded the second copy.
 
 ## Back up your photos
 
@@ -13,7 +15,7 @@ If you have not built the app, follow [Set up the app](#set-up-the-app) first.
 
 The app saves new or missing files, checks the full saved library, and updates and checks the second copy. It stops if a step fails. Open **Problem details** to read the error, and keep your phone and iCloud copies until you resolve it.
 
-**Both local copies passed their checks** means that the files on this computer match their recorded contents. Complete [the phone and cloud checks](#check-your-backups-before-deleting-photos) before deleting photos.
+**Your saved library and Google Drive copy passed their checks** means that the files in both places match their recorded contents. With OneDrive, the message is **Both local copies passed their checks**, and it covers only the files on this computer. Complete [the phone and cloud checks](#check-your-backups-before-deleting-photos) before deleting photos.
 
 Expand **Your backup folders** to view the locations or open a folder. The defaults are:
 
@@ -21,7 +23,7 @@ Expand **Your backup folders** to view the locations or open a folder. The defau
 | --- | --- |
 | Read from iCloud | `%USERPROFILE%\iCloudPhotos` |
 | Saved library | `%USERPROFILE%\Pictures\iPhone Backup` |
-| Second copy | `Photo Backups` in your OneDrive folder |
+| Second copy | Your Google Drive folder if you set one up, or `Photo Backups` in your OneDrive folder |
 
 The app saves HEIC, HEIF, JPEG, PNG, DNG, GIF, WebP, TIFF, BMP, and AVIF images, MOV, MP4, M4V, and 3GP videos, and AAE edit files. If the iCloud folder holds any other file type, the backup still finishes, and the app lists those files under **Not backed up**. Copy them yourself before you delete them from iCloud.
 
@@ -37,13 +39,15 @@ Compare your phone's photos and videos with the saved library. File counts can d
 
 For each Live Photo, confirm that both original components are saved. If either component is absent from the Windows folder, use an original export from Apple Photos and back up those files before deleting the phone copy.
 
-### Test the cloud copy automatically
+### Test the OneDrive copy automatically
 
-To test a sample of your cloud copy, click **Test the cloud copy** on the second-copy card, or run `photoxfer cloud-test --archive <Photo Backups folder> [--sample N]`. The test picks N files from the newest recovery file list (25 by default) and always includes the database snapshot. It makes them online-only, waits until Windows reports that their local bytes are gone, and reads them back. The read downloads each file from OneDrive. The test then compares size and contents, and restores each file's original pin state. It never deletes, moves, or writes file contents.
+This test applies only when the second copy is in OneDrive. To test a sample of your cloud copy, click **Test the cloud copy** on the second-copy card, or run `photoxfer cloud-test --archive <Photo Backups folder> [--sample N]`. The test picks N files from the newest recovery file list (25 by default) and always includes the database snapshot. It makes them online-only, waits until Windows reports that their local bytes are gone, and reads them back. The read downloads each file from OneDrive. The test then compares size and contents, and restores each file's original pin state. It never deletes, moves, or writes file contents.
 
 The test fails and names any file that does not go online-only before the timeout (it has not uploaded yet) and any file whose contents changed. The folder must be inside OneDrive. The test does not run while a backup or a downloaded-folder check is running. A sample cannot prove that every file is recoverable, so also run the full download check below.
 
 ### Verify a fresh cloud download
+
+If the second copy is on Google Drive, follow [Restore from Google Drive](#restore-from-google-drive). The steps below are for OneDrive.
 
 The second copy contains media files, database snapshots in `catalog-backups`, and matching recovery file lists in `manifests`. Each `.tsv` recovery file list records the contents expected in that backup batch.
 
@@ -96,9 +100,9 @@ Launch the desktop program with explicit paths:
 
 These options apply to that launch. The saved library and second-copy folder must be separate, and neither can be inside the other.
 
-## Add a Google Drive copy
+## Keep the second copy on Google Drive
 
-PhotoXfer can upload your backup to Google Drive after both local copies pass their checks. It uses [rclone](https://rclone.org/), a separate program that signs in to your Google account. If you skip this section, backups work the same way without Google Drive.
+PhotoXfer can upload your saved library to Google Drive instead of copying it to **Photo Backups** in OneDrive. It uses [rclone](https://rclone.org/), a separate program that signs in to your Google account.
 
 ### Connect your Google account
 
@@ -128,11 +132,13 @@ Set the destination, then close and reopen PhotoXfer and any PowerShell windows:
 [Environment]::SetEnvironmentVariable('PHOTOXFER_DRIVE', 'photoxfer:PhotoXfer', 'User')
 ```
 
-The desktop app and the console shortcut both read this setting. `photoxfer` is the rclone remote, and `PhotoXfer` is the folder on Google Drive. To use a different destination once, pass `--drive` to `photoxfer-desktop.exe` or `-Drive` to `scripts\backup.ps1`. To turn off the upload, set the variable to `$null`.
+The desktop app and the console shortcut both read this setting. `photoxfer` is the rclone remote, and `PhotoXfer` is the folder on Google Drive. To use a different destination for one run, pass `--drive` to `photoxfer-desktop.exe` or `-Drive` to `scripts\backup.ps1`. To go back to OneDrive, set the variable to `$null`.
 
-The first upload sends the whole backup, so it can take a while. Later uploads send only new files. Keep the window open until the upload finishes.
+While this setting is on, the app doesn't read, update, or delete anything in **Photo Backups**.
 
-After each upload, the app compares Google's checksums with the files on this computer. **Google Drive copy matches this computer** means that every file in the newest recovery file list matched. If the upload fails, both local copies are still good, and the next backup tries again.
+The first upload sends the whole library, so it can take a while. Later uploads send only new files. Keep the window open until the upload finishes. If the upload fails, your saved library is still good, and the next backup sends whatever is missing.
+
+After each upload, the app compares Google's checksums with your saved library, and it stops with an error if any file differs.
 
 The app never deletes or overwrites files on Google Drive:
 
@@ -160,7 +166,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.p
 
 Open **PhotoXfer Backup.lnk**. It runs the same backup steps in order, stops on failure, and waits for Enter before closing. **Backup finished successfully** confirms both local copies, subject to the same phone and cloud checks above.
 
-To change folders when you run `scripts\backup.ps1` directly, pass `-Source`, `-Library`, or `-Archive`. If you set up a Google Drive copy, the script exits with an error code when the upload fails, even though both local copies passed. Use `-Executable` to select a different command-line program. Use `-NoPause` for runs that must finish without waiting for Enter.
+To change folders when you run `scripts\backup.ps1` directly, pass `-Source`, `-Library`, or `-Archive`. To choose a Google Drive destination, pass `-Drive`. The script then ignores `-Archive`. Use `-Executable` to select a different command-line program. Use `-NoPause` for runs that must finish without waiting for Enter.
 
 ## Find a photo by its original filename
 
@@ -176,7 +182,7 @@ The catalog retains source filenames encountered during imports. Nine files from
 
 If files are gone from the saved library, the desktop app lists them before it saves anything:
 
-- To stop backing up files you deleted on purpose, select **Forget these files**. The app also deletes their copies from **Photo Backups**. If a copy is in use and can't be deleted, the app names it, and the next backup tries again.
+- To stop backing up files you deleted on purpose, select **Forget these files**. If the second copy is in **Photo Backups**, the app also deletes their copies there. If a copy is in use and can't be deleted, the app names it, and the next backup tries again.
 - To restore files that are still in iCloud, select **Put back what's still in iCloud**.
 
 The console shortcut does not ask. It restores every missing file that is still in iCloud.
