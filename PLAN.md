@@ -249,8 +249,12 @@ stays the default for anyone who hasn't set up Drive.
   Backups` is not created, changed, or deleted; a failed upload fails the backup and says that the
   saved library passed; with no destination set, OneDrive backups work as before.
 
-Next: run one real backup with the new build. Then decide whether to delete the old `Photo Backups`
-folder, which nothing uses any more.
+Done 2026-12-24: the first real backup with this build matched on Drive (184 media files, the catalog
+snapshot, and the recovery file list). Every photo in the old `Photo Backups` folder was also in the
+library, so the folder went to the Recycle Bin. The desktop app now calls the library **Local
+Backup** (PR #21).
+
+Next: compare the backup with the phone (see the checkpoint at the top).
 
 Nice later: remove forgotten photos from Drive, and prune old recovery sets there.
 
