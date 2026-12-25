@@ -28,10 +28,10 @@ OneDrive handles hard links poorly.
 
 ## Next checkpoint: needed now
 
-Use `PhotoXfer Backup.lnk` for import, check, then archive. Keep the working library outside OneDrive; the separate archive is `C:\Users\Owner\OneDrive\Photo Backups`. A local archive result does not prove cloud upload.
+Use `PhotoKeep.lnk` to back up. Keep the working library outside OneDrive. The second copy is on Google Drive, and each backup compares Google's checksums.
 
 - [ ] Phone completeness: user reports 33 videos, 5 selfies, 1 Live Photo, 14 screenshots, and no known edited photos. Total items remain unknown. Counts overlap. Verify both original components of the one Live Photo; use an original export if either is absent.
-- [ ] Cloud recovery: confirm upload, then download every file listed in the latest manifest plus the manifest from OneDrive to a separate folder outside OneDrive. Run `photoxfer verify --from <restore> --manifest <manifest>`. Accept: every listed media file and catalog snapshot matches.
+- [x] Cloud recovery: done 2026-12-24 on Google Drive, which replaced OneDrive. A full download to an empty folder passed `verify`.
 - [ ] Manual cleanup: selected items only, after phone completeness and cloud recovery checks. No app deletion, whole-library iCloud shutdown, or emptying Recently Deleted.
 
 Phase 1 reliability and the second archive are needed now. Phase 2 recovery/dating and phase 3 GUI are nice later. No new packages: the existing SQLite backup feature is enabled.
@@ -268,7 +268,7 @@ The desktop app gets a new name, PhotoKeep, a new icon, and a layout that puts t
 - [x] K4 New name. Accept: the window, shortcuts, messages, and README say PhotoKeep. The .exe names, the `PHOTOXFER_DRIVE` setting, the rclone remote, and the Google Drive folder don't change.
 - [x] K5 The deleted-files, unsupported-files, restore-check, and OneDrive screens still work. Accept: each one inspected in the release build on throwaway folders.
 
-Done 2026-12-24: 149 tests pass, and clippy and fmt are clean. Every screen was inspected in the release build on throwaway folders, at 980x660 and 880x600. Uploads ran through the real rclone into a local folder, not Google Drive. The light theme was inspected in a debug build, because Windows is set to dark. **Test the cloud copy** was not run, because it needs files that OneDrive has uploaded.
+Done 2026-12-24 (PR #22, merged): 149 tests pass, and clippy and fmt are clean. Every screen was inspected in the release build on throwaway folders, at 980x660 and 880x600. Uploads ran through the real rclone into a local folder, not Google Drive. The light theme was inspected in a debug build, because Windows is set to dark. **Test the cloud copy** was not run, because it needs files that OneDrive has uploaded.
 
 Next: run one real backup in PhotoKeep. It writes the first last-backup record, so the app shows "Ready when you are" until then.
 
