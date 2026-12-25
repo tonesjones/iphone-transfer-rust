@@ -1,8 +1,10 @@
 #[allow(dead_code)]
 mod common;
 use photoxfer_core::{
-    archive::{archive, latest_manifest},
-    drive::{Rclone, upload},
+    archive::{archive, latest_manifest, verify},
+    check::check,
+    db::Db,
+    drive::{DriveReport, Rclone, backup, recovery_sets},
     import::import_folder,
 };
 use std::{
@@ -89,7 +91,7 @@ impl Rclone for FakeDrive {
 
 struct Fixture {
     _temp: tempfile::TempDir,
-    archive: PathBuf,
+    library: PathBuf,
     drive: FakeDrive,
 }
 
@@ -97,29 +99,32 @@ fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let inbox = temp.path().join("inbox");
     let library = temp.path().join("library");
-    let destination = temp.path().join("archive");
     fs::create_dir(&inbox).unwrap();
     fs::write(inbox.join("a.jpg"), common::jpeg_without_exif()).unwrap();
     fs::write(inbox.join("b.png"), b"second photo").unwrap();
     import_folder(&inbox, &library).unwrap();
-    archive(&library, &destination).unwrap();
-    fs::write(destination.join("not-listed.txt"), b"private").unwrap();
+    fs::write(library.join("notes.txt"), b"private").unwrap();
     Fixture {
         drive: FakeDrive::new(temp.path().join("drive")),
-        archive: destination,
+        library,
         _temp: temp,
     }
 }
 
-fn run(f: &Fixture) -> anyhow::Result<photoxfer_core::drive::DriveReport> {
-    upload(&f.archive, "photoxfer:PhotoXfer", &f.drive, &mut |_| {})
+fn run(f: &Fixture) -> anyhow::Result<DriveReport> {
+    backup(&f.library, "photoxfer:PhotoXfer", &f.drive, &mut |_| {})
+}
+
+fn a_photo(f: &Fixture) -> String {
+    let db = Db::open_read_only(&f.library.join("library.db")).unwrap();
+    db.recorded_files().unwrap().remove(0).1
 }
 
 #[test]
-fn uploads_the_newest_recovery_set_once() {
+fn uploads_the_library_once_and_can_restore_it() {
     let f = fixture();
     let mut progress = Vec::new();
-    let first = upload(&f.archive, "photoxfer:PhotoXfer", &f.drive, &mut |done| {
+    let first = backup(&f.library, "photoxfer:PhotoXfer", &f.drive, &mut |done| {
         progress.push(done)
     })
     .unwrap();
@@ -127,58 +132,60 @@ fn uploads_the_newest_recovery_set_once() {
     assert_eq!((first.files, first.uploaded), (4, 4));
     assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
     assert_eq!(progress.last(), Some(&1.0));
-    assert!(
-        f.drive
-            .root
-            .join("manifests")
-            .join(&first.manifest)
-            .is_file()
-    );
-    assert!(!f.drive.root.join("not-listed.txt").exists());
-    // What Drive holds is enough to restore from.
+    for private in ["notes.txt", "library.db", ".google-drive"] {
+        assert!(!f.drive.root.join(private).exists(), "{private}");
+    }
     let manifest = latest_manifest(&f.drive.root).unwrap();
-    assert_eq!(
-        photoxfer_core::archive::verify(&f.drive.root, &manifest).unwrap(),
-        3
-    );
+    assert!(manifest.ends_with(&first.manifest));
+    assert_eq!(verify(&f.drive.root, &manifest).unwrap(), 3);
 
     let second = run(&f).unwrap();
-    assert_eq!((second.files, second.uploaded), (4, 0));
+    assert_eq!((second.files, second.uploaded), (4, 2));
+    assert!(check(&f.library, &f.library).unwrap().is_clean());
 }
 
 #[test]
-fn never_asks_rclone_to_delete_or_overwrite() {
+fn continues_a_copy_that_was_uploaded_from_photo_backups() {
+    let f = fixture();
+    archive(&f.library, &f.drive.root).unwrap();
+    // Only the new recovery set is missing from Drive.
+    assert_eq!(run(&f).unwrap().uploaded, 2);
+}
+
+#[test]
+fn never_asks_rclone_to_delete_or_overwrite_and_sends_the_list_last() {
     let f = fixture();
     run(&f).unwrap();
     let commands = f.drive.commands.borrow();
     let verbs: Vec<_> = commands.iter().map(|args| args[0].as_str()).collect();
-    assert_eq!(verbs, ["copy", "check"]);
-    assert!(commands[0].iter().any(|arg| arg == "--immutable"));
-    assert!(!commands.iter().flatten().any(|arg| arg.contains("delete")));
+    assert_eq!(verbs, ["copy", "check", "copy", "check"]);
+    for copy in commands.iter().filter(|args| args[0] == "copy") {
+        assert!(copy.iter().any(|arg| arg == "--immutable"));
+    }
+    assert!(!commands[0][1].contains(".google-drive"));
+    assert!(commands[2][1].ends_with(".google-drive"));
 }
 
 #[test]
-fn failed_upload_gives_rclones_reason_and_skips_the_check() {
+fn failed_upload_gives_rclones_reason_and_sends_no_list() {
     let mut f = fixture();
     f.drive.fail_copy = true;
     let error = format!("{:#}", run(&f).unwrap_err());
     assert!(error.contains("upload failed"), "{error}");
     assert!(error.contains("storage is full"), "{error}");
     assert_eq!(f.drive.commands.borrow().len(), 1);
+    assert_eq!(latest_manifest(&recovery_sets(&f.library)), None);
 }
 
 #[test]
 fn changed_drive_copy_is_named() {
     let f = fixture();
-    let report = run(&f).unwrap();
-    fs::write(
-        f.drive.root.join("manifests").join(&report.manifest),
-        b"changed",
-    )
-    .unwrap();
+    run(&f).unwrap();
+    let photo = a_photo(&f);
+    fs::write(f.drive.root.join(&photo), b"changed").unwrap();
     let error = format!("{:#}", run(&f).unwrap_err());
     assert!(error.contains("doesn't match"), "{error}");
-    assert!(error.contains(&report.manifest), "{error}");
+    assert!(error.contains(&photo), "{error}");
 }
 
 #[test]
@@ -186,21 +193,30 @@ fn success_needs_every_file_confirmed_by_checksum() {
     let mut f = fixture();
     f.drive.skipped = 1;
     let error = run(&f).unwrap_err().to_string();
-    assert!(error.contains("only 3 of 4"), "{error}");
+    assert!(error.contains("only 1 of 2"), "{error}");
     f.drive.skipped = 0;
     f.drive.no_checksums = true;
     assert!(run(&f).is_err());
 }
 
 #[test]
-fn damaged_archive_or_bad_destination_uploads_nothing() {
+fn damaged_library_or_bad_destination_uploads_nothing() {
     let f = fixture();
-    assert!(upload(&f.archive, "PhotoXfer", &f.drive, &mut |_| {}).is_err());
-    let manifest = latest_manifest(&f.archive).unwrap();
-    let text = fs::read_to_string(&manifest).unwrap();
-    let photo = text.lines().nth(1).unwrap().rsplit('\t').next().unwrap();
-    fs::write(f.archive.join(photo), b"damaged").unwrap();
-    let error = format!("{:#}", run(&f).unwrap_err());
-    assert!(error.contains("nothing was uploaded"), "{error}");
+    assert!(backup(&f.library, "PhotoXfer", &f.drive, &mut |_| {}).is_err());
+    fs::write(f.library.join(a_photo(&f)), b"damaged").unwrap();
+    assert!(run(&f).is_err());
     assert!(f.drive.commands.borrow().is_empty());
+}
+
+#[test]
+fn keeps_the_newest_ten_recovery_sets_on_this_computer() {
+    let f = fixture();
+    for _ in 0..12 {
+        run(&f).unwrap();
+    }
+    for folder in ["manifests", "catalog-backups"] {
+        let local = recovery_sets(&f.library).join(folder);
+        assert_eq!(fs::read_dir(local).unwrap().count(), 10);
+        assert_eq!(fs::read_dir(f.drive.root.join(folder)).unwrap().count(), 12);
+    }
 }

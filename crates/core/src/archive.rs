@@ -18,6 +18,8 @@ pub struct ArchiveReport {
     pub manifest: PathBuf,
 }
 
+pub(crate) const MANIFEST_HEADER: &str = "photoxfer-blake3-v1\n";
+
 /// Return the newest archive manifest in `root`, if one exists.
 pub fn latest_manifest(root: &Path) -> Option<PathBuf> {
     let manifests = root.join("manifests");
@@ -68,20 +70,9 @@ pub fn archive_with_progress(
         bail!("archive and working library must be separate, non-nested folders");
     }
     let _lock = lock_library(&library)?;
-    let db = Db::open_existing(&library)?;
-    crate::renames::reconcile(&library, &db)?;
-    drop(db);
-    let report = check::check_with_progress(&library, &library, &mut |done| progress(done * 0.4))?;
-    if !report.is_clean() {
-        bail!(
-            "library verification failed; run check and resolve its reported problems before archiving"
-        );
-    }
-    let db = Db::open_read_only(&library.join("library.db"))?;
-    let mut records = db.recorded_files()?;
-    records.sort_by(|a, b| a.1.cmp(&b.1));
+    let (db, records) = checked_records(&library, &mut |done| progress(done * 0.4))?;
     let mut copied = 0;
-    let mut manifest = String::from("photoxfer-blake3-v1\n");
+    let mut manifest = String::from(MANIFEST_HEADER);
     for (index, (expected, relative)) in records.iter().enumerate() {
         progress(0.4 + 0.4 * index as f32 / records.len() as f32);
         let path = relative_path(relative)?;
@@ -108,6 +99,46 @@ pub fn archive_with_progress(
         let size = fs::metadata(&source)?.len();
         manifest.push_str(&format!("{expected}\t{size}\t{relative}\n"));
     }
+    let (snapshot, manifest_path) = write_recovery_set(&db, &destination, manifest, records.len())?;
+    verify_with_progress(&destination, &manifest_path, &mut |done| {
+        progress(0.8 + 0.2 * done)
+    })?;
+    prune_recovery_sets(&destination, KEEP, &snapshot)?;
+    Ok(ArchiveReport {
+        copied,
+        verified: records.len(),
+        manifest: manifest_path,
+    })
+}
+
+/// Record renames, check the whole library, and return its files as (hash, path), sorted by path.
+/// `library` must be canonical, and the caller holds its lock.
+pub(crate) fn checked_records(
+    library: &Path,
+    progress: &mut dyn FnMut(f32),
+) -> anyhow::Result<(Db, Vec<(String, String)>)> {
+    let db = Db::open_existing(library)?;
+    crate::renames::reconcile(library, &db)?;
+    drop(db);
+    if !check::check_with_progress(library, library, progress)?.is_clean() {
+        bail!(
+            "library verification failed; run check and resolve its reported problems before archiving"
+        );
+    }
+    let db = Db::open_read_only(&library.join("library.db"))?;
+    let mut records = db.recorded_files()?;
+    records.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok((db, records))
+}
+
+/// Save a catalog snapshot in `destination`, then finish `manifest`, which lists `files` media
+/// files, and save it. Returns the snapshot and manifest paths.
+pub(crate) fn write_recovery_set(
+    db: &Db,
+    destination: &Path,
+    mut manifest: String,
+    files: usize,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
     let snapshot = db.snapshot(&destination.join("catalog-backups"))?;
     let snapshot_db = Db::open_read_only(&snapshot)?;
     let integrity: String = snapshot_db
@@ -118,7 +149,7 @@ pub fn archive_with_progress(
     }
     drop(snapshot_db);
     let relative = snapshot
-        .strip_prefix(&destination)?
+        .strip_prefix(destination)?
         .to_string_lossy()
         .replace('\\', "/");
     let snapshot_hash = hash::hash_file(&snapshot)?;
@@ -126,7 +157,7 @@ pub fn archive_with_progress(
         "{snapshot_hash}\t{}\t{relative}\n",
         fs::metadata(&snapshot)?.len()
     ));
-    manifest.push_str(&format!("complete\t{}\n", records.len() + 1));
+    manifest.push_str(&format!("complete\t{}\n", files + 1));
     let manifests = destination.join("manifests");
     fs::create_dir_all(&manifests)?;
     let manifest_path = manifests.join(format!(
@@ -139,16 +170,7 @@ pub fn archive_with_progress(
         .open(&manifest_path)?;
     file.write_all(manifest.as_bytes())?;
     file.sync_all()?;
-    drop(file);
-    verify_with_progress(&destination, &manifest_path, &mut |done| {
-        progress(0.8 + 0.2 * done)
-    })?;
-    prune_recovery_sets(&destination, KEEP, &snapshot)?;
-    Ok(ArchiveReport {
-        copied,
-        verified: records.len(),
-        manifest: manifest_path,
-    })
+    Ok((snapshot, manifest_path))
 }
 
 /// Move the archive's own copy of a renamed library file to its new name. Only an exact
@@ -211,7 +233,7 @@ pub(crate) struct ManifestRecord {
 pub(crate) fn manifest_lines(manifest: &Path) -> anyhow::Result<Vec<String>> {
     let text = fs::read_to_string(manifest)?;
     let mut lines = text.lines();
-    if lines.next() != Some("photoxfer-blake3-v1") {
+    if lines.next() != Some(MANIFEST_HEADER.trim_end()) {
         bail!("unsupported archive manifest");
     }
     let mut records: Vec<_> = lines.collect();

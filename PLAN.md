@@ -229,9 +229,28 @@ Status 2026-12-24: D1-D6 done. 142 tests pass, and clippy and fmt are clean. The
 against the real Google Drive with `backup.ps1` and the desktop window: a first backup, a repeat, an
 unknown remote, and no destination all behaved as planned, and a fresh download from Drive passed
 `verify`. The upload reads its destination from `PHOTOXFER_DRIVE`, so it stays off until you set it.
-The release build and the first upload of the real library have not run yet.
 
-Next: close PhotoXfer, build the release programs, set `PHOTOXFER_DRIVE`, and run one real backup.
+First real run 2026-12-24: the desktop app uploaded the real library, and `rclone check` matched all
+186 files (1.38 GB). A full download from Drive to an empty folder then passed `verify`: all 185
+files in the recovery file list matched, including the catalog snapshot.
+
+### Drive replaces OneDrive (`claude/drive-replaces-onedrive`)
+
+With Drive proven, three copies of the same files are more than needed. When `PHOTOXFER_DRIVE` is
+set, the second copy goes from the library straight to Drive and `Photo Backups` isn't used. OneDrive
+stays the default for anyone who hasn't set up Drive.
+
+- [x] D7 `photoxfer drive --from <library>` checks the library, uploads it, and rechecks it. It then
+  uploads a new recovery set, which it keeps in the library's `.google-drive` folder (newest 10).
+  Accept: photos already uploaded from `Photo Backups` are not sent again; the recovery file list is
+  uploaded only after every photo matches; a damaged library uploads nothing; a download passes
+  `verify`.
+- [x] D8 The desktop app and `backup.ps1` show Google Drive as the second copy. Accept: `Photo
+  Backups` is not created, changed, or deleted; a failed upload fails the backup and says that the
+  saved library passed; with no destination set, OneDrive backups work as before.
+
+Next: run one real backup with the new build. Then decide whether to delete the old `Photo Backups`
+folder, which nothing uses any more.
 
 Nice later: remove forgotten photos from Drive, and prune old recovery sets there.
 

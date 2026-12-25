@@ -78,11 +78,11 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         sample: usize,
     },
-    /// Upload the archive's newest recovery set to Google Drive with rclone, then compare
+    /// Upload the library and a new recovery set to Google Drive with rclone, then compare
     /// checksums. Never deletes or overwrites anything there.
     Drive {
-        #[arg(long)]
-        archive: PathBuf,
+        #[arg(long = "from")]
+        from: PathBuf,
         /// An rclone remote and folder, such as photoxfer:PhotoXfer.
         #[arg(long)]
         remote: String,
@@ -288,7 +288,7 @@ fn main() -> anyhow::Result<()> {
         Command::Verify { from, manifest } => {
             let count = photoxfer_core::archive::verify(&from, &manifest)?;
             println!(
-                "All {count} files in the recovery file list match, including the database backup.\nThis confirms cloud recovery only if this folder was downloaded separately from OneDrive."
+                "All {count} files in the recovery file list match, including the database backup.\nThis confirms cloud recovery only if you downloaded this folder from OneDrive or Google Drive."
             );
         }
         Command::CloudTest { archive, sample } => {
@@ -321,10 +321,10 @@ fn main() -> anyhow::Result<()> {
                 anyhow::bail!("The cloud-test command needs Windows.");
             }
         }
-        Command::Drive { archive, remote } => {
-            use photoxfer_core::drive::{InstalledRclone, upload};
+        Command::Drive { from, remote } => {
+            use photoxfer_core::drive::{InstalledRclone, backup};
             let mut shown = 0;
-            let report = upload(&archive, &remote, &InstalledRclone::find(), &mut |done| {
+            let report = backup(&from, &remote, &InstalledRclone::find(), &mut |done| {
                 let percent = (done * 100.0) as u32;
                 if percent >= shown + 10 {
                     shown = percent - percent % 10;
