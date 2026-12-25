@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use photoxfer_core::{
     archive, check,
+    drive::{self, DriveReport, InstalledRclone, Rclone},
     forget::{self, Deleted, ForgetReport},
     import,
 };
@@ -12,6 +13,8 @@ pub struct Folders {
     pub source: PathBuf,
     pub library: PathBuf,
     pub archive: PathBuf,
+    /// An rclone destination, such as `photoxfer:PhotoXfer`. None means no Google Drive copy.
+    pub drive: Option<String>,
 }
 
 pub enum Event {
@@ -28,6 +31,13 @@ pub enum Event {
     /// Files gone from the saved library. The backup stopped before saving, so you can confirm.
     Deleted(Vec<Deleted>),
     Forgot(ForgetReport),
+    /// Both local copies passed, and the upload to Google Drive began.
+    DriveStarted,
+    /// Fraction of the upload done, from 0.0 to 1.0.
+    DriveProgress(f32),
+    DriveDone(DriveReport),
+    /// The upload failed. Both local copies are still good, so [`Event::Finished`] follows.
+    DriveFailed(String),
     Finished,
 }
 
@@ -149,7 +159,16 @@ pub enum Deletions {
     PutBack,
 }
 
-pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event)) {
+pub fn run(folders: &Folders, deletions: Deletions, report: impl FnMut(Event)) {
+    run_with(folders, deletions, &InstalledRclone::find(), report);
+}
+
+fn run_with(
+    folders: &Folders,
+    deletions: Deletions,
+    rclone: &dyn Rclone,
+    mut report: impl FnMut(Event),
+) {
     let result = (|| -> anyhow::Result<bool> {
         match deletions {
             Deletions::Forget(confirmed) => report(Event::Forgot(forget::forget(
@@ -250,6 +269,16 @@ pub fn run(folders: &Folders, deletions: Deletions, mut report: impl FnMut(Event
             ),
             second.verified as u64,
         ));
+        if let Some(destination) = &folders.drive {
+            report(Event::DriveStarted);
+            let uploaded = drive::upload(&folders.archive, destination, rclone, &mut |done| {
+                report(Event::DriveProgress(done))
+            });
+            report(match uploaded {
+                Ok(uploaded) => Event::DriveDone(uploaded),
+                Err(error) => Event::DriveFailed(format!("{error:#}")),
+            });
+        }
         Ok(true)
     })();
     match result {
@@ -276,6 +305,7 @@ mod tests {
             source: root.join("source"),
             library: root.join("library"),
             archive: root.join("archive"),
+            drive: None,
         }
     }
 
@@ -434,6 +464,67 @@ mod tests {
             matches!(events.first(), Some(Event::Forgot(r)) if r.archive_removed == [path.clone()])
         );
         assert!(!copy.exists());
+    }
+
+    /// Confirms every listed file, or fails with a reason.
+    struct FakeRclone(bool);
+
+    impl Rclone for FakeRclone {
+        fn run(
+            &self,
+            _: &[std::ffi::OsString],
+            input: &str,
+            line: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<bool> {
+            line(&format!(
+                "NOTICE: Google drive root 'x': {} matching files",
+                input.lines().count()
+            ));
+            if !self.0 {
+                line("ERROR : no connection");
+            }
+            Ok(self.0)
+        }
+    }
+
+    #[test]
+    fn drive_upload_follows_the_local_copies_and_never_fails_the_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut f = folders(temp.path());
+        std::fs::create_dir(&f.source).unwrap();
+        std::fs::write(f.source.join("IMG_1234.PNG"), b"photo fixture").unwrap();
+        let events = |f: &Folders, works| {
+            let mut events = Vec::new();
+            run_with(f, Deletions::Ask, &FakeRclone(works), |event| {
+                events.push(event)
+            });
+            assert!(matches!(events.last(), Some(Event::Finished)));
+            assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))));
+            events
+        };
+        let started = |events: &[Event]| {
+            events
+                .iter()
+                .position(|event| matches!(event, Event::DriveStarted))
+        };
+        assert_eq!(started(&events(&f, true)), None);
+
+        f.drive = Some("photoxfer:PhotoXfer".into());
+        let good = events(&f, true);
+        let archived = good
+            .iter()
+            .position(|event| matches!(event, Event::Completed(2, ..)));
+        assert!(archived.unwrap() < started(&good).unwrap());
+        assert!(
+            good.iter()
+                .any(|event| matches!(event, Event::DriveDone(r) if r.files == 3))
+        );
+
+        let bad = events(&f, false);
+        assert!(
+            bad.iter()
+                .any(|event| matches!(event, Event::DriveFailed(e) if e.contains("no connection")))
+        );
     }
 
     #[test]

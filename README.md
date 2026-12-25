@@ -1,6 +1,6 @@
 # PhotoXfer
 
-PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and creates a second copy in your local OneDrive folder. The app never deletes photos from your phone or iCloud. A backup does not verify that OneDrive has uploaded the second copy.
+PhotoXfer saves photos and videos from your iCloud for Windows folder to your computer. It checks the saved files and creates a second copy in your local OneDrive folder. The app never deletes photos from your phone or iCloud. A backup does not verify that OneDrive has uploaded the second copy. You can also [add a Google Drive copy](#add-a-google-drive-copy), which the app uploads and checks itself.
 
 ## Back up your photos
 
@@ -96,6 +96,60 @@ Launch the desktop program with explicit paths:
 
 These options apply to that launch. The saved library and second-copy folder must be separate, and neither can be inside the other.
 
+## Add a Google Drive copy
+
+PhotoXfer can upload your backup to Google Drive after both local copies pass their checks. It uses [rclone](https://rclone.org/), a separate program that signs in to your Google account. If you skip this section, backups work the same way without Google Drive.
+
+### Connect your Google account
+
+1. Install rclone:
+
+   ```powershell
+   winget install --id Rclone.Rclone --exact --version 1.76.1 --source winget
+   ```
+
+2. Follow [Making your own client_id](https://rclone.org/drive/#making-your-own-client-id) in the rclone documentation, with two changes:
+   - Add only the `https://www.googleapis.com/auth/drive.file` scope. It limits rclone to the files that it creates.
+   - Publish the app. While the app is in Testing, your sign-in expires after 7 days.
+3. Run `rclone config` and create a remote named `photoxfer` with the storage type `drive`, your client ID and secret, and the scope `drive.file`. Your browser opens so that you can sign in.
+4. Check the connection. If the command prints no error, the connection works:
+
+   ```powershell
+   rclone lsd photoxfer:
+   ```
+
+rclone saves the client secret and your sign-in in `%APPDATA%\rclone\rclone.conf`. Don't share that file. Keep the same client ID, because a new one can't see the files that the old one uploaded.
+
+### Turn on the upload
+
+Set the destination, then close and reopen PhotoXfer and any PowerShell windows:
+
+```powershell
+[Environment]::SetEnvironmentVariable('PHOTOXFER_DRIVE', 'photoxfer:PhotoXfer', 'User')
+```
+
+The desktop app and the console shortcut both read this setting. `photoxfer` is the rclone remote, and `PhotoXfer` is the folder on Google Drive. To use a different destination once, pass `--drive` to `photoxfer-desktop.exe` or `-Drive` to `scripts\backup.ps1`. To turn off the upload, set the variable to `$null`.
+
+The first upload sends the whole backup, so it can take a while. Later uploads send only new files. Keep the window open until the upload finishes.
+
+After each upload, the app compares Google's checksums with the files on this computer. **Google Drive copy matches this computer** means that every file in the newest recovery file list matched. If the upload fails, both local copies are still good, and the next backup tries again.
+
+The app never deletes or overwrites files on Google Drive:
+
+- If you forget a photo, its Google Drive copy stays. Delete it on the Google Drive website.
+- If you rename or date a photo, the next backup uploads it under the new name, and the old copy stays.
+- Old recovery file lists and database snapshots stay.
+
+### Restore from Google Drive
+
+To download the backup, copy it to a new folder:
+
+```powershell
+rclone copy photoxfer:PhotoXfer C:\PhotoXfer-Restore
+```
+
+Then select **Check a downloaded folder…** in the app and choose that folder.
+
 ## Use the console shortcut
 
 For a text summary or troubleshooting, create the console shortcut:
@@ -106,7 +160,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.p
 
 Open **PhotoXfer Backup.lnk**. It runs the same backup steps in order, stops on failure, and waits for Enter before closing. **Backup finished successfully** confirms both local copies, subject to the same phone and cloud checks above.
 
-To change folders when you run `scripts\backup.ps1` directly, pass `-Source`, `-Library`, or `-Archive`. Use `-Executable` to select a different command-line program. Use `-NoPause` for runs that must finish without waiting for Enter.
+To change folders when you run `scripts\backup.ps1` directly, pass `-Source`, `-Library`, or `-Archive`. If you set up a Google Drive copy, the script exits with an error code when the upload fails, even though both local copies passed. Use `-Executable` to select a different command-line program. Use `-NoPause` for runs that must finish without waiting for Enter.
 
 ## Find a photo by its original filename
 

@@ -201,6 +201,40 @@ Status 2026-12-21: V1-V6 done. 132 tests pass, clippy and fmt are clean, and `ca
 
 Nice later, not in this branch: the console shortcut puts back deleted photos that are still in iCloud without asking; leftover `.partial` files in Photo Backups are never cleaned; `chrono` is unmaintained (RUSTSEC-2026-0543, no known vulnerability).
 
+## Google Drive copy (2026-12-24, `claude/google-drive`)
+
+An optional third copy, uploaded by rclone straight to Google Drive after the local archive passes.
+OneDrive stays as it is. rclone was chosen over our own Google API code because it already handles
+sign-in, retries, large files, and checksums. No new crates.
+
+- [x] D1 rclone 1.76.1 installed with winget. Accept: the SHA-256 of the installer matches the
+  GitHub release, and `rclone version` prints v1.76.1.
+- [x] D2 Google sign-in with your own client ID, the `drive.file` scope, and a published (not
+  Testing) app, saved as the rclone remote `photoxfer`. Accept: `rclone lsd photoxfer:` works, and
+  the client secret and token are never in the repo or in chat.
+- [x] D3 Throwaway trial before any app code. Accept: files upload to a test folder on Drive,
+  `rclone check` passes, a fresh download matches byte for byte, and a changed file is reported.
+- [x] D4 Upload step in core and the CLI: `photoxfer drive --archive <dir> --remote <remote:path>`.
+  It uploads the files in the newest manifest, the manifest, and its catalog snapshot, then compares
+  Google's checksums with the local copies. It never deletes or overwrites anything on Drive.
+  Accept: a missing rclone, a failed upload, and a checksum mismatch each fail with a clear message;
+  a second run uploads nothing new.
+- [x] D5 The desktop app and `backup.ps1` run the upload after the archive step when a Google Drive
+  destination is set. Accept: with none set, a backup behaves exactly as before; a Drive failure
+  says that both local copies are fine; the window stays responsive.
+- [x] D6 README covers setup, and says that forgetting or renaming a photo leaves the old copy on
+  Drive.
+
+Status 2026-12-24: D1-D6 done. 142 tests pass, and clippy and fmt are clean. The throwaway trial ran
+against the real Google Drive with `backup.ps1` and the desktop window: a first backup, a repeat, an
+unknown remote, and no destination all behaved as planned, and a fresh download from Drive passed
+`verify`. The upload reads its destination from `PHOTOXFER_DRIVE`, so it stays off until you set it.
+The release build and the first upload of the real library have not run yet.
+
+Next: close PhotoXfer, build the release programs, set `PHOTOXFER_DRIVE`, and run one real backup.
+
+Nice later: remove forgotten photos from Drive, and prune old recovery sets there.
+
 ## Improvements (2026-10-13)
 
 Picked from a review of open gaps. One branch and PR each. Code is delegated through

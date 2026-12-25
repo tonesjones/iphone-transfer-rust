@@ -78,6 +78,15 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         sample: usize,
     },
+    /// Upload the archive's newest recovery set to Google Drive with rclone, then compare
+    /// checksums. Never deletes or overwrites anything there.
+    Drive {
+        #[arg(long)]
+        archive: PathBuf,
+        /// An rclone remote and folder, such as photoxfer:PhotoXfer.
+        #[arg(long)]
+        remote: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -311,6 +320,21 @@ fn main() -> anyhow::Result<()> {
                 let _ = (archive, sample);
                 anyhow::bail!("The cloud-test command needs Windows.");
             }
+        }
+        Command::Drive { archive, remote } => {
+            use photoxfer_core::drive::{InstalledRclone, upload};
+            let mut shown = 0;
+            let report = upload(&archive, &remote, &InstalledRclone::find(), &mut |done| {
+                let percent = (done * 100.0) as u32;
+                if percent >= shown + 10 {
+                    shown = percent - percent % 10;
+                    println!("Google Drive: {shown}%");
+                }
+            })?;
+            println!(
+                "Google Drive copy: {} files match this computer; {} newly uploaded.\nRecovery file list: {}",
+                report.files, report.uploaded, report.manifest
+            );
         }
     }
     Ok(())
