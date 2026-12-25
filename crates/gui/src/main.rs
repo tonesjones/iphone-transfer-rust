@@ -11,7 +11,10 @@ use anyhow::Context;
 use backup::{Deletions, Event, Folders, RestoreEvent};
 use clap::Parser;
 use eframe::egui::{self, Align2, Color32, CursorIcon, RichText, Sense, Stroke, Vec2};
-use photoxfer_core::forget::{Deleted, ForgetReport};
+use photoxfer_core::{
+    drive::{DESTINATION_VARIABLE, DriveReport},
+    forget::{Deleted, ForgetReport},
+};
 use std::{path::PathBuf, sync::mpsc};
 use theme::*;
 
@@ -45,6 +48,10 @@ struct Args {
     to: Option<PathBuf>,
     #[arg(long)]
     archive: Option<PathBuf>,
+    /// An rclone remote and folder for a Google Drive copy, such as photoxfer:PhotoXfer.
+    /// Defaults to the PHOTOXFER_DRIVE environment variable.
+    #[arg(long)]
+    drive: Option<String>,
 }
 
 #[derive(Default)]
@@ -54,6 +61,12 @@ enum Status {
     Working,
     Done(String, u64),
     Failed,
+}
+
+enum Drive {
+    Uploading,
+    Done(DriveReport),
+    Failed(String),
 }
 
 struct App {
@@ -75,6 +88,7 @@ struct App {
     /// Files gone from the saved library, waiting for you to forget them or put them back.
     deleted: Vec<Deleted>,
     forgot: Option<ForgetReport>,
+    drive: Option<Drive>,
     recovery_manifest: Option<PathBuf>,
     restore_receiver: Option<mpsc::Receiver<RestoreEvent>>,
     restore_running: bool,
@@ -102,6 +116,7 @@ impl App {
             unsupported: Vec::new(),
             deleted: Vec::new(),
             forgot: None,
+            drive: None,
             restore_receiver: None,
             restore_running: false,
             restore_cloud: false,
@@ -129,6 +144,7 @@ impl App {
         self.unsupported.clear();
         self.deleted.clear();
         self.forgot = None;
+        self.drive = None;
         self.running = true;
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
@@ -169,6 +185,15 @@ impl App {
                     self.running = false;
                 }
                 Ok(Event::Forgot(report)) => self.forgot = Some(report),
+                Ok(Event::DriveStarted) => {
+                    // The progress button starts over for the upload.
+                    self.drive = Some(Drive::Uploading);
+                    self.progress = 0.0;
+                    self.shown_progress = 0.0;
+                }
+                Ok(Event::DriveProgress(done)) => self.progress = done,
+                Ok(Event::DriveDone(report)) => self.drive = Some(Drive::Done(report)),
+                Ok(Event::DriveFailed(error)) => self.drive = Some(Drive::Failed(error)),
                 Ok(Event::Finished) => {
                     self.finished = true;
                     self.running = false;
@@ -503,6 +528,12 @@ impl App {
                     "Still running. Close the window after the backup finishes.",
                     AMBER,
                 )
+            } else if matches!(self.drive, Some(Drive::Uploading)) {
+                (
+                    "Uploading to Google Drive…",
+                    "Both local copies passed. Keep this window open until the upload finishes.",
+                    MUTED,
+                )
             } else {
                 (
                     "Backing up…",
@@ -539,7 +570,11 @@ impl App {
         } else {
             (
                 "Ready when you are",
-                "Save new photos and videos, then verify both local copies.",
+                if self.folders.drive.is_some() {
+                    "Save new photos and videos, verify both local copies, then upload to Google Drive."
+                } else {
+                    "Save new photos and videos, then verify both local copies."
+                },
                 MUTED,
             )
         };
@@ -568,6 +603,9 @@ impl App {
                 )
                 .color(MUTED),
             );
+            if self.folders.drive.is_some() {
+                ui.label(RichText::new("Copies already on Google Drive stay there.").color(MUTED));
+            }
             ui.add_space(4.0);
             // Every name is listed, since forgetting deletes the Photo Backups copies.
             path_list(
@@ -650,6 +688,10 @@ impl App {
                     forgot_summary(ui, report);
                 }
             });
+            if let Some(drive) = &self.drive {
+                ui.add_space(8.0);
+                drive_summary(ui, drive);
+            }
         }
         if self.error.is_some()
             && let Some(report) = &self.forgot
@@ -813,6 +855,49 @@ fn path_list(ui: &mut egui::Ui, id: &str, paths: impl Iterator<Item = String>) {
                 ui.label(RichText::new(path).monospace().size(12.5).color(TEXT));
             }
         });
+}
+
+fn drive_summary(ui: &mut egui::Ui, drive: &Drive) {
+    match drive {
+        Drive::Uploading => {}
+        Drive::Done(report) => banner(ui, SUCCESS, |ui| {
+            ui.label(
+                RichText::new("Google Drive copy matches this computer")
+                    .font(semibold(15.5))
+                    .color(SUCCESS),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} files checked · {} newly uploaded",
+                    report.files, report.uploaded
+                ))
+                .color(MUTED),
+            );
+        }),
+        Drive::Failed(error) => banner(ui, AMBER, |ui| {
+            ui.label(
+                RichText::new("The Google Drive copy didn't finish")
+                    .font(semibold(15.5))
+                    .color(AMBER),
+            );
+            ui.label(
+                RichText::new(
+                    "Both local copies are fine. The next backup tries the upload again.",
+                )
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt("drive error")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(error).monospace().color(MUTED))
+                            .selectable(true),
+                    );
+                });
+        }),
+    }
 }
 
 fn forgot_summary(ui: &mut egui::Ui, report: &ForgetReport) {
@@ -1003,6 +1088,10 @@ fn default_folders(args: Args) -> anyhow::Result<Folders> {
         archive: args
             .archive
             .unwrap_or_else(|| onedrive.join("Photo Backups")),
+        drive: args
+            .drive
+            .or_else(|| std::env::var(DESTINATION_VARIABLE).ok())
+            .filter(|destination| !destination.trim().is_empty()),
     })
 }
 

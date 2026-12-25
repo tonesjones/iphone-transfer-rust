@@ -2,6 +2,8 @@ param(
     [string]$Source = (Join-Path $env:USERPROFILE 'iCloudPhotos'),
     [string]$Library = (Join-Path $env:USERPROFILE 'Pictures\iPhone Backup'),
     [string]$Archive = (Join-Path $(if ($env:OneDrive) { $env:OneDrive } else { Join-Path $env:USERPROFILE 'OneDrive' }) 'Photo Backups'),
+    # An rclone remote and folder, such as photoxfer:PhotoXfer. Empty means no Google Drive copy.
+    [string]$Drive = $env:PHOTOXFER_DRIVE,
     [string]$Executable = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\photoxfer.exe'),
     [switch]$NoPause
 )
@@ -18,6 +20,7 @@ Write-Host 'Photo backup'
 Write-Host "Read photos from: $Source"
 Write-Host "Saved library:    $Library"
 Write-Host "Second copy:      $Archive"
+if ($Drive) { Write-Host "Google Drive:     $Drive" }
 
 try {
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
@@ -48,6 +51,15 @@ if ($exitCode -eq 0) {
     Write-Host '1. Confirm every photo you want to keep is saved, including both parts of any Live Photos.'
     Write-Host '2. Let OneDrive finish uploading, then download and verify a separate copy from OneDrive.'
     Write-Host 'This run has not completed those two checks. Keep your phone/iCloud copies until they are done.'
+    if ($Drive) {
+        Write-Host "`nUpload to Google Drive"
+        & $Executable drive --archive $Archive --remote $Drive
+        if ($LASTEXITCODE -ne 0) {
+            $exitCode = $LASTEXITCODE
+            Write-Host "`nThe Google Drive copy did not finish. Both local copies are fine." -ForegroundColor Yellow
+            Write-Host 'The next backup tries the upload again.'
+        }
+    }
 } else {
     Write-Host "`nBackup did not finish. Keep your phone/iCloud copies." -ForegroundColor Red
     Write-Host 'Read the error above and resolve it before running the backup again.'
