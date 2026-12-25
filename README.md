@@ -15,14 +15,14 @@ If you have not built the app, follow [Set up the app](#set-up-the-app) first.
 
 The app saves new or missing files, checks the full saved library, and updates and checks the second copy. It stops if a step fails. Open **Problem details** to read the error, and keep your phone and iCloud copies until you resolve it.
 
-**Your saved library and Google Drive copy passed their checks** means that the files in both places match their recorded contents. With OneDrive, the message is **Both local copies passed their checks**, and it covers only the files on this computer. Complete [the phone and cloud checks](#check-your-backups-before-deleting-photos) before deleting photos.
+**Your local backup and Google Drive copy passed their checks** means that the files in both places match their recorded contents. With OneDrive, the message is **Both local copies passed their checks**, and it covers only the files on this computer. Complete [the phone and cloud checks](#check-your-backups-before-deleting-photos) before deleting photos.
 
 Expand **Your backup folders** to view the locations or open a folder. The defaults are:
 
 | Folder | Location |
 | --- | --- |
 | Read from iCloud | `%USERPROFILE%\iCloudPhotos` |
-| Saved library | `%USERPROFILE%\Pictures\iPhone Backup` |
+| Local Backup (your saved library) | `%USERPROFILE%\Pictures\iPhone Backup` |
 | Second copy | Your Google Drive folder if you set one up, or `Photo Backups` in your OneDrive folder |
 
 The app saves HEIC, HEIF, JPEG, PNG, DNG, GIF, WebP, TIFF, BMP, and AVIF images, MOV, MP4, M4V, and 3GP videos, and AAE edit files. If the iCloud folder holds any other file type, the backup still finishes, and the app lists those files under **Not backed up**. Copy them yourself before you delete them from iCloud.

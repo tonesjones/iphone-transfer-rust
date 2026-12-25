@@ -253,7 +253,7 @@ fn run_with(
                 ));
             }
             bail!(
-                "Your saved library needs attention.\n{}",
+                "Your local backup needs attention.\n{}",
                 problems.join("\n")
             );
         }
@@ -273,12 +273,12 @@ fn run_with(
                 report(overall(2, done))
             })
             .context(
-                "Your saved library passed its check, but the Google Drive copy didn't finish",
+                "Your local backup passed its check, but the Google Drive copy didn't finish",
             )?;
             report(Event::Completed(
                 2,
                 format!(
-                    "{} files match your library · {} newly uploaded",
+                    "{} files match your local backup · {} newly uploaded",
                     copy.files, copy.uploaded
                 ),
                 copy.files as u64,
@@ -533,7 +533,7 @@ mod tests {
         let bad = events(false);
         assert!(matches!(
             bad.last(),
-            Some(Event::Failed(e)) if e.contains("saved library passed") && e.contains("no connection")
+            Some(Event::Failed(e)) if e.contains("local backup passed") && e.contains("no connection")
         ));
         assert!(
             bad.iter()

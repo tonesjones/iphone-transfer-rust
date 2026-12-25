@@ -458,7 +458,7 @@ impl App {
                 CYAN,
             ),
             (
-                "Saved library",
+                "Local Backup",
                 "verified",
                 Place::Folder(&folders.library),
                 VIOLET,
@@ -604,7 +604,7 @@ impl App {
         } else if !self.deleted.is_empty() {
             (
                 "Confirm deleted files",
-                "Some files are gone from your saved library. Nothing was saved or deleted yet.",
+                "Some files are gone from your local backup. Nothing was saved or deleted yet.",
                 MUTED,
             )
         } else if self.error.is_some() {
@@ -626,10 +626,10 @@ impl App {
                 },
                 match (self.on_drive(), self.unsupported.is_empty()) {
                     (true, true) => {
-                        "Your saved library and Google Drive match your iCloud photos and videos."
+                        "Your local backup and Google Drive match your iCloud photos and videos."
                     }
                     (true, false) => {
-                        "Your saved library and Google Drive match, but some iCloud files were not backed up. See below."
+                        "Your local backup and Google Drive match, but some iCloud files were not backed up. See below."
                     }
                     (false, true) => "Both local copies match your iCloud photos and videos.",
                     (false, false) => {
@@ -660,7 +660,7 @@ impl App {
         banner(ui, AMBER, |ui| {
             ui.label(
                 RichText::new(format!(
-                    "{count} {} removed from your saved library",
+                    "{count} {} removed from your local backup",
                     if count == 1 { "file was" } else { "files were" }
                 ))
                 .font(semibold(15.5))
@@ -749,7 +749,7 @@ impl App {
             banner(ui, SUCCESS, |ui| {
                 ui.label(
                     RichText::new(if self.on_drive() {
-                        "Your saved library and Google Drive copy passed their checks"
+                        "Your local backup and Google Drive copy passed their checks"
                     } else {
                         "Both local copies passed their checks"
                     })
@@ -836,7 +836,7 @@ impl App {
                 if self.saved.len() > SHOWN {
                     ui.label(
                         RichText::new(format!(
-                            "…and {} more in your saved library",
+                            "…and {} more in your local backup",
                             self.saved.len() - SHOWN
                         ))
                         .size(12.5)
@@ -912,7 +912,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(
             RichText::new(if self.on_drive() {
-                "Each backup compares Google's checksums with your library. A full download is the strongest test."
+                "Each backup compares Google's checksums with your local backup. A full download is the strongest test."
             } else {
                 "Local checks can't confirm that OneDrive finished uploading."
             })

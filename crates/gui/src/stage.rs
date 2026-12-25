@@ -110,7 +110,7 @@ impl App {
         painter.text(
             Pos2::new(center.x, top),
             Align2::CENTER_TOP,
-            ["iCloud Photos", "Saved library", self.second_copy()][index],
+            ["iCloud Photos", "Local Backup", self.second_copy()][index],
             semibold(14.5),
             TEXT,
         );
