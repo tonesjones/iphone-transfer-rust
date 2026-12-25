@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" alt="PhotoKeep icon">
+
 # PhotoKeep: iPhone photo backup for Windows
 
 PhotoKeep copies the photos and videos in your iCloud for Windows folder to your computer, checks every saved file, and keeps a second copy on Google Drive or in OneDrive. It never changes or deletes anything on your phone or in iCloud.
