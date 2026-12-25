@@ -30,7 +30,7 @@ OneDrive handles hard links poorly.
 
 Use `PhotoKeep.lnk` to back up. Keep the working library outside OneDrive. The second copy is on Google Drive, and each backup compares Google's checksums.
 
-- [ ] Phone completeness: user reports 33 videos, 5 selfies, 1 Live Photo, 14 screenshots, and no known edited photos. Total items remain unknown. Counts overlap. Verify both original components of the one Live Photo; use an original export if either is absent.
+- [x] Phone completeness: Tony compared the backup with the phone on 2026-12-24, including both parts of the Live Photo.
 - [x] Cloud recovery: done 2026-12-24 on Google Drive, which replaced OneDrive. A full download to an empty folder passed `verify`.
 - [ ] Manual cleanup: selected items only, after phone completeness and cloud recovery checks. No app deletion, whole-library iCloud shutdown, or emptying Recently Deleted.
 
@@ -254,7 +254,7 @@ snapshot, and the recovery file list). Every photo in the old `Photo Backups` fo
 library, so the folder went to the Recycle Bin. The desktop app now calls the library **Local
 Backup** (PR #21).
 
-Next: compare the backup with the phone (see the checkpoint at the top).
+The backup was compared with the phone on 2026-12-24.
 
 Nice later: remove forgotten photos from Drive, and prune old recovery sets there.
 
@@ -270,7 +270,7 @@ The desktop app gets a new name, PhotoKeep, a new icon, and a layout that puts t
 
 Done 2026-12-24 (PR #22, merged): 149 tests pass, and clippy and fmt are clean. Every screen was inspected in the release build on throwaway folders, at 980x660 and 880x600. Uploads ran through the real rclone into a local folder, not Google Drive. The light theme was inspected in a debug build, because Windows is set to dark. **Test the cloud copy** was not run, because it needs files that OneDrive has uploaded.
 
-Next: run one real backup in PhotoKeep. It writes the first last-backup record, so the app shows "Ready when you are" until then.
+First real backup in PhotoKeep, 2026-12-24: 29 files in iCloud, 184 in the local backup, and 186 on Google Drive passed their checks.
 
 Nice later: record backups from the console shortcut too, and rename the app in Google's sign-in settings and `PRIVACY.md` together.
 
